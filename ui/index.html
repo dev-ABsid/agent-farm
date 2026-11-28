@@ -386,11 +386,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .mseat.s-left .say{left:0;transform:none}
 .mseat.s-right .say{left:auto;right:0;transform:none}
 .stool{width:24px;height:12px;display:grid;place-items:center}
-.stool i{width:24px;height:8px;border-radius:50%;background:#262d5c;border:1px solid rgba(140,160,255,.16);display:block}
-.mseat.s-top .stool i{box-shadow:0 -3px 0 #384280,0 2px 0 #171c40}
-.mseat.s-bot .stool i{box-shadow:0 3px 0 #384280,0 5px 0 #171c40}
-.mseat.s-left .stool i{box-shadow:-3px 1px 0 #384280,0 2px 0 #171c40}
-.mseat.s-right .stool i{box-shadow:3px 1px 0 #384280,0 2px 0 #171c40}
+.stool i{width:24px;height:8px;border-radius:50%;background:#1e2140;border:1px solid rgba(140,160,255,.1);display:block}
+.mseat.s-top .stool i{box-shadow:0 -3px 0 #2a2e55,0 2px 0 #171c40}
+.mseat.s-bot .stool i{box-shadow:0 3px 0 #2a2e55,0 5px 0 #171c40}
+.mseat.s-left .stool i{box-shadow:-3px 1px 0 #2a2e55,0 2px 0 #171c40}
+.mseat.s-right .stool i{box-shadow:3px 1px 0 #2a2e55,0 2px 0 #171c40}
 
 /* sleep pods */
 .pods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;flex:1;align-content:center;margin-top:2px}
@@ -1090,8 +1090,8 @@ const CHAIR = t => `<svg class="chair" viewBox="0 0 190 120" aria-hidden="true">
   <path d="M30 18 Q30 2 50 2 L140 2 Q160 2 160 18 L160 78 L30 78Z" fill="#262b5e"/><path d="M38 14 Q38 8 48 8 L142 8 Q152 8 152 14 L152 74 L38 74Z" fill="#30367a"/>
   <rect x="16" y="62" width="34" height="12" rx="6" fill="#20255a"/><rect x="140" y="62" width="34" height="12" rx="6" fill="#20255a"/>
   <rect x="24" y="74" width="142" height="14" rx="7" fill="#1b2050"/><path d="M85 88 h20 l6 14 h-32z" fill="#1b2050"/><circle cx="95" cy="14" r="4" fill="${t}"/></svg>`;
-const TABLE = `<svg class="tbl" viewBox="0 0 150 70" aria-hidden="true"><ellipse cx="75" cy="58" rx="50" ry="8" fill="#000" opacity=".3"/><rect x="68" y="34" width="14" height="26" rx="3" fill="#3a2f63"/><ellipse cx="75" cy="30" rx="66" ry="22" fill="#5a4790"/><ellipse cx="75" cy="27" rx="66" ry="22" fill="#7a63b8"/><ellipse cx="75" cy="27" rx="54" ry="15" fill="none" stroke="#fff" stroke-opacity=".12"/>
-  <rect x="44" y="18" width="16" height="11" rx="2" fill="#e8ecff" opacity=".85" transform="rotate(-8 52 23)"/><rect x="88" y="20" width="18" height="12" rx="2" fill="#cfd5f7" opacity=".85" transform="rotate(6 97 26)"/><circle cx="75" cy="27" r="5" fill="#ffd27a" opacity=".9"/><path d="M73 22 q2 -4 4 0" stroke="#fff" stroke-width="1" fill="none" opacity=".6"/></svg>`;
+const TABLE = `<svg class="tbl" viewBox="0 0 150 70" aria-hidden="true"><ellipse cx="75" cy="58" rx="50" ry="8" fill="#000" opacity=".3"/><rect x="68" y="34" width="14" height="26" rx="3" fill="#1d1a34"/><ellipse cx="75" cy="30" rx="66" ry="22" fill="#252046"/><ellipse cx="75" cy="27" rx="66" ry="22" fill="#352d5e"/><ellipse cx="75" cy="27" rx="54" ry="15" fill="none" stroke="#fff" stroke-opacity=".07"/>
+  <rect x="44" y="18" width="16" height="11" rx="2" fill="#c9cfee" opacity=".38" transform="rotate(-8 52 23)"/><rect x="88" y="20" width="18" height="12" rx="2" fill="#b8bfe6" opacity=".34" transform="rotate(6 97 26)"/><circle cx="75" cy="27" r="5" fill="#ffd27a" opacity=".5"/><path d="M73 22 q2 -4 4 0" stroke="#fff" stroke-width="1" fill="none" opacity=".35"/></svg>`;
 const SEAT_ANGLES = [180, 240, 300, 0, 60, 120];
 const SEAT_POS_CLS = ["s-left", "s-top", "s-top", "s-right", "s-bot", "s-bot"];
 const SEAT_Z = [3, 1, 1, 3, 4, 4];
