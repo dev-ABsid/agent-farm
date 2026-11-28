@@ -17,6 +17,7 @@ import { loadExtras, extraRecords, loadAccountState, saveAccountState, configMen
 import { fetchAgyUsage, agyQuota } from './usage/agy.ts';
 import { fetchCursorPlan, fetchCursorUsage, cursorQuota } from './usage/cursor.ts';
 import { fetchMiraiUsage, miraiReading } from './usage/mirai.ts';
+import { fetchMuseUsage, museReading } from './usage/muse.ts';
 import { fetchCodexUsage } from './usage/codex.ts';
 import { createRunner } from './runs/runner.ts';
 import { buildArgv } from './runs/argv.ts';
@@ -146,6 +147,7 @@ export async function main() {
               const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : fetchCodexUsage(home, Date.now());
               return [x.id, { quota, note: guard ? MIRAI_NOTE : undefined }];
             }
+            if (x.provider === 'muse') return [x.id, museReading(await fetchMuseUsage(x.usageAction ?? ''), Date.now())];
             if (x.provider === 'mirai') { const r = miraiReading(await fetchMiraiUsage(join(homedir(), '.local/bin/mirai-usage')), Date.now()); return r ? [x.id, r] : null; }
             if (x.provider === 'cursor' && x.command) {
               const [plan, usage] = await Promise.all([fetchCursorPlan(expand(x.command)), fetchCursorUsage(join(homedir(), '.local/bin/cursor-usage'))]);

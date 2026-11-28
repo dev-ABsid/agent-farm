@@ -1622,7 +1622,7 @@ function renderAccounts() {
         me.lab.textContent = `${usedPct(m) % 1 ? usedPct(m).toFixed(1) : Math.round(usedPct(m))}%`;
         me.bar.style.width = `${usedPct(m)}%`;
         me.bar.style.setProperty("--mc", useColor(usedPct(m), m.key, acc.provider === "cursor"));
-        me.r.textContent = `↻ ${fmtDur(m.resetAt - now())}`;
+        me.r.textContent = m.noReset ? "never expires" : `↻ ${fmtDur(m.resetAt - now())}`;
       }
       e.a.textContent = `${users} agent${users === 1 ? "" : "s"}`;
       const hs = acc.on ? hrInfo(acc, users).short : eta.text;
@@ -2563,7 +2563,10 @@ function applyFarmAccount(acc, quiet) {
     quotaHistory: acc.quotaHistory || [],
     on: acc.enabled !== false, quotaState: q.state || "unknown", quotaSource: q.source || "", fetchedAt: q.fetchedAt || 0,
     noReading, note: acc.note || (noReading ? "no reading" : ""), metered: acc.metered || null, scoped,
-    meters: [meter(q.session, "session", acc.main ? "5h window" : "5h"), meter(q.weekly, "weekly", acc.main ? "Weekly" : "Week")] };
+    // No 5h window but an extra gauge (e.g. Muse tokens): weekly drives the battery, the gauge takes the second slot.
+    meters: !q.session && q.weekly && q.scoped?.length
+      ? [meter(q.weekly, "session", "Weekly"), { ...meter(q.scoped[0], "weekly", q.scoped[0].label || "Extra"), noReset: !q.scoped[0].resetsAt }]
+      : [meter(q.session, "session", acc.main ? "5h window" : "5h"), meter(q.weekly, "weekly", acc.main ? "Weekly" : "Week")] };
   const cur = accById(acc.id);
   if (cur) Object.assign(cur, { ...ui, draw: cur.draw, hist: cur.hist });
   else { state.accounts.push({ draw: 0, hist: [], ...ui }); if (!quiet) buildAccounts(); }
@@ -2987,15 +2990,16 @@ function renderMeetingLive() {
   const cand = activeMeeting();
   const primary = cand && !TERMINAL.has(cand.state) ? cand : active[active.length - 1] || null;
   const secondary = active.length > 1 ? active.find(x => x !== primary) || null : null;
+  // Tables seat participants only; testers work in the Testing Lab, so the second table stays free for another meeting.
   const tables = secondary
     ? [
-        { m: primary, seats: [...primary.config.participants, ...(primary.config.testers || [])].slice(0, 6), label: `💬 ${primary.config.title}` },
-        { m: secondary, seats: [...secondary.config.participants, ...(secondary.config.testers || [])].slice(0, 6), label: `💬 ${secondary.config.title}` },
+        { m: primary, seats: (primary.config.participants || []).slice(0, 6), label: `💬 ${primary.config.title}` },
+        { m: secondary, seats: (secondary.config.participants || []).slice(0, 6), label: `💬 ${secondary.config.title}` },
       ]
     : primary
       ? [
           { m: primary, seats: (primary.config.participants || []).slice(0, 6), label: `💬 ${primary.config.title}` },
-          { m: primary, seats: (primary.config.testers || []).slice(0, 6), label: (primary.config.testers || []).length ? `🧪 testers · ${primary.config.title}` : "table free" },
+          { m: null, seats: [], label: "table free" },
         ]
       : [
           { m: null, seats: [], label: "table free" },

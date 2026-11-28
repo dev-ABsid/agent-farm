@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from '
 import { join } from 'node:path';
 import type { AccountRecord, Provider } from '../core/types.ts';
 
-export interface ExtraAccount { id: string; provider: Provider; label: string; plan?: string; command?: string; note?: string; codexHome?: string }
+export interface ExtraAccount { id: string; provider: Provider; label: string; plan?: string; command?: string; note?: string; codexHome?: string; usageAction?: string }   // usageAction: muse.ai settings server-action id
 
 export const DEFAULT_EXTRAS: ExtraAccount[] = [
   { id: 'gpt:default', provider: 'gpt', label: 'GPT', plan: 'ChatGPT', command: 'codex' },
