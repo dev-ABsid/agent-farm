@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Boss designs</title>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Space+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1600px;background:radial-gradient(1200px 700px at 20% -10%,rgba(255,207,90,.14),transparent 60%),#070a18;color:#e8ecff;font-family:"Space Grotesk",sans-serif}
+.wrap{padding:40px 48px 44px}
+h1{font-family:Fredoka;font-weight:700;font-size:40px} h1 span{color:#ffcf5a}
+.sub{color:#8b94bb;font-size:15px;margin-top:4px}
+h2{font-family:Fredoka;font-weight:600;font-size:22px;margin:28px 0 12px;display:flex;align-items:baseline;gap:12px}
+h2 small{font-family:"Space Grotesk";font-weight:400;font-size:13.5px;color:#8b94bb}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{position:relative;display:grid;grid-template-columns:210px 1fr;gap:10px;align-items:center;border-radius:24px;border:1px solid rgba(255,207,90,.28);background:radial-gradient(90% 90% at 20% 20%,rgba(255,207,90,.1),transparent 60%),linear-gradient(180deg,#191c46,#0e1230);padding:14px 18px}
+.num{position:absolute;top:12px;left:16px;font-family:"JetBrains Mono";font-size:12px;color:#7a6a3a}
+.card .hero svg{width:210px;height:210px;overflow:visible}
+.name{font-family:Fredoka;font-weight:700;font-size:24px;color:#ffe39a}
+.traits{font-size:13px;color:#8b94bb;margin-top:3px}
+.teams{display:flex;gap:4px;margin-top:10px}
+.teams svg{width:78px;height:78px;overflow:visible}
+.teams-l{font-size:11px;color:#566089;letter-spacing:.12em;margin-top:8px;font-family:"JetBrains Mono"}
+.row{display:grid;grid-template-columns:150px repeat(5,1fr);gap:10px;align-items:center;margin-bottom:10px}
+.row .lbl{font-family:Fredoka;font-size:18px;font-weight:600}
+.cell{border-radius:18px;background:rgba(140,160,255,.05);border:1px solid rgba(140,160,255,.12);padding:6px;text-align:center}
+.cell svg{width:118px;height:118px;overflow:visible}
+.cell span{display:block;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+/* boss room mock */
+.room{position:relative;border-radius:26px;border:1.5px solid rgba(255,207,90,.45);padding:18px 22px 22px;
+  background:radial-gradient(60% 80% at 50% 0%,rgba(255,207,90,.14),transparent 70%),repeating-linear-gradient(90deg,rgba(255,255,255,.02) 0 18px,transparent 18px 36px),linear-gradient(180deg,#1a1d4a,#0d102b)}
+.room-h{display:flex;align-items:center;gap:12px;margin-bottom:4px}
+.sign{font-family:Fredoka;font-weight:700;letter-spacing:.14em;font-size:18px;color:#ffcf5a;text-shadow:0 0 8px #ffcf5a,0 0 24px #ffcf5a}
+.room-h small{font-family:"JetBrains Mono";font-size:12px;color:#8b94bb}
+.seats{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.seat{--t:#ffcf5a;position:relative;border-radius:22px;padding:10px 14px 14px;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(0,0,0,.15));border:1px solid color-mix(in srgb,var(--t) 40%,transparent)}
+.stage{position:relative;height:190px}
+.chair{position:absolute;left:50%;bottom:6px;width:190px;margin-left:-95px}
+.stage .ch{position:absolute;left:50%;top:-4px;width:170px;height:170px;margin-left:-85px;overflow:visible}
+.plate{display:flex;align-items:center;gap:8px;margin-top:4px}
+.plate b{font-family:Fredoka;font-size:19px;color:var(--t)}
+.plate span{margin-left:auto;font-family:"JetBrains Mono";font-size:11px;color:#8b94bb}
+.obj{font-size:13.5px;margin-top:2px}
+.say{margin-top:8px;font-family:"JetBrains Mono";font-size:11.5px;color:#1a1530;background:color-mix(in srgb,var(--t) 70%,white);border-radius:10px;padding:5px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seat.empty{display:grid;place-items:center;border-style:dashed;color:#566089}
+</style></head>
+<body><div class="wrap" id="root"></div>
+<script src="../ui/characters.js"></script>
+<script>
+const { BOSSES, BOSS_IDS, bossSVG } = AFChars;
+const TEAM = { gold: "#ffcf5a", cyan: "#5fe0ff", pink: "#ff8fd8", lime: "#b9ff6a" };
+const chair = t => `<svg class="chair" viewBox="0 0 190 120"><ellipse cx="95" cy="112" rx="70" ry="7" fill="${t}" opacity=".35"/><ellipse cx="95" cy="112" rx="40" ry="4" fill="${t}" opacity=".6"/>
+  <path d="M30 18 Q30 2 50 2 L140 2 Q160 2 160 18 L160 78 L30 78Z" fill="#262b5e"/><path d="M38 14 Q38 8 48 8 L142 8 Q152 8 152 14 L152 74 L38 74Z" fill="#30367a"/>
+  <rect x="16" y="62" width="34" height="12" rx="6" fill="#20255a"/><rect x="140" y="62" width="34" height="12" rx="6" fill="#20255a"/>
+  <rect x="24" y="74" width="142" height="14" rx="7" fill="#1b2050"/><path d="M85 88 h20 l6 14 h-32z" fill="#1b2050"/>
+  <circle cx="95" cy="14" r="4" fill="${t}"/></svg>`;
+let h = `<h1>Agent Farm · <span>Boss designs</span></h1><div class="sub">Bosses are bigger, wear their rank, and glow in their team color. Every worker on a boss's team carries that boss's color.</div>`;
+h += `<h2>Six boss concepts <small>big = team gold · small = same boss in team cyan and pink</small></h2><div class="grid">`;
+BOSS_IDS.forEach((k, i) => {
+  h += `<div class="card"><span class="num">B${i + 1}</span><div class="hero">${bossSVG("b" + k, "working", { kind: k, color: TEAM.gold })}</div>
+    <div><div class="name">${BOSSES[k].name}</div><div class="traits">${BOSSES[k].traits}</div>
+    <div class="teams-l">TEAM COLORS</div><div class="teams">${bossSVG("c" + k, "thinking", { kind: k, color: TEAM.cyan })}${bossSVG("p" + k, "delegating", { kind: k, color: TEAM.pink })}</div></div></div>`;
+});
+h += `</div><h2>Boss moods <small>delegating = radio waves when they hand out a task</small></h2>`;
+const ST = [["working", "Working", "#34e0a8"], ["thinking", "Planning", "#b38cff"], ["delegating", "Delegating", "#ffcf5a"], ["waiting", "Needs you", "#ffb547"], ["idle", "Resting", "#8b94bb"]];
+for (const [k, col] of [["king", TEAM.gold], ["captain", TEAM.cyan]]) {
+  h += `<div class="row"><div class="lbl">${BOSSES[k].name}</div>${ST.map(([st, l, c]) => `<div class="cell">${bossSVG("m" + k + st, st, { kind: k, color: col })}<span style="color:${c}">${l}</span></div>`).join("")}</div>`;
+}
+h += `<h2>The shared Boss Room <small>one room, three command seats — a fourth boss would wait in the lobby</small></h2>
+<div class="room"><div class="room-h"><span class="sign">♛ BOSS ROOM</span><small>3 seats · main threads · powered by the main account</small></div><div class="seats">`;
+for (const [k, t, name, obj, say, n] of [
+  ["king", TEAM.gold, "Checkout Boss", "Ship Checkout v2", "Probe — run unit suite on cart/*", "9/12 busy"],
+  ["archmage", TEAM.cyan, "Search Boss", "Search Revamp", "Kit — typeahead under 80 ms p95", "4/5 busy"],
+  ["dragon", TEAM.pink, "Infra Boss", "Migrate CI to new runners", "Forge — cache node_modules", "2/3 busy"]]) {
+  h += `<div class="seat" style="--t:${t}"><div class="stage">${chair(t)}${bossSVG("r" + k, k === "archmage" ? "thinking" : k === "dragon" ? "delegating" : "working", { kind: k, color: t })}</div>
+    <div class="plate"><b>♛ ${name}</b><span>${n}</span></div><div class="obj">${obj}</div><div class="say">💬 ${say}</div></div>`;
+}
+h += `</div></div>`;
+document.getElementById("root").innerHTML = h;
+document.body.dataset.h = document.documentElement.scrollHeight;
+</script></body></html>

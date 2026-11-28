@@ -1,0 +1,146 @@
+import path from 'node:path';
+import type { BuildArgv } from '../core/contracts-s2.ts';
+
+const MAX_PROMPT_BYTES = 100 * 1024;
+
+/** Build a shell-free command invocation (binary path, argument array, and env) for a provider run. */
+export const buildArgv: BuildArgv = (spec, { home }) => {
+  if (Buffer.byteLength(spec.prompt, 'utf8') > MAX_PROMPT_BYTES) {
+    throw new Error(`Prompt exceeds ${MAX_PROMPT_BYTES} bytes`);
+  }
+  if (!path.isAbsolute(spec.cwd)) {
+    throw new Error(`cwd must be an absolute path: ${spec.cwd}`);
+  }
+  if (spec.mode !== 'text' && spec.mode !== 'tools') {
+    throw new Error(`Invalid mode: ${String(spec.mode)}`);
+  }
+
+  const env: Record<string, string> = { NO_COLOR: '1' };
+
+  switch (spec.provider) {
+    case 'claude': {
+      const args = [
+        '-p',
+        spec.prompt,
+        '--model',
+        spec.model,
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--include-partial-messages',
+        '--no-session-persistence',
+      ];
+      if (spec.mode === 'text') {
+        args.push('--tools', '', '--strict-mcp-config');
+      } else {
+        // builders/testers must be able to run commands (tests, screenshots), like agy/cursor/codex runs can
+        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash');
+      }
+      if (spec.appendSystemFile) {
+        args.push('--append-system-prompt-file', spec.appendSystemFile);
+      }
+      if (spec.claudeConfigDir) {
+        env.CLAUDE_CONFIG_DIR = spec.claudeConfigDir;
+      }
+      return {
+        cmd: path.join(home, '.local/bin/claude'),
+        args,
+        env,
+      };
+    }
+
+    case 'agy':
+    case 'agy2': {
+      const cmd =
+        spec.provider === 'agy'
+          ? path.join(home, '.gemini/bin/agy')
+          : path.join(home, '.local/bin/agy2');
+      const args = [
+        '--model',
+        spec.model,
+        '--output-format',
+        'stream-json',
+        '--print-timeout',
+        '0',
+      ];
+      if (spec.mode === 'text') {
+        args.push('--mode', 'plan');
+      }
+      args.push('-p', spec.prompt);
+      return { cmd, args, env };
+    }
+
+    case 'cursor': {
+      const args = [
+        '-p',
+        '--trust',
+        '--workspace',
+        spec.cwd,
+        '--model',
+        spec.model,
+        '--output-format',
+        'stream-json',
+        '--stream-partial-output',
+      ];
+      if (spec.mode === 'text') {
+        args.push('--mode', 'ask');
+      } else {
+        args.push('--force');
+      }
+      args.push(spec.prompt);
+      return {
+        cmd: path.join(home, '.local/bin/cursor-agent'),
+        args,
+        env,
+      };
+    }
+
+    case 'mirai': {
+      return {
+        cmd: path.join(home, '.local/bin/codex-mirai'),
+        args: [
+          'exec',
+          '--json',
+          '-m',
+          spec.model,
+          '--sandbox',
+          spec.mode === 'text' ? 'read-only' : 'workspace-write',
+          '--skip-git-repo-check',
+          '-C',
+          spec.cwd,
+          spec.prompt,
+        ],
+        env,
+      };
+    }
+
+    case 'gpt': {
+      const codexBin = '/home/ab/.nvm/versions/node/v22.23.5/bin/codex';
+      const codexDir = path.dirname(codexBin);
+      const curPath = process.env.PATH || '';
+      env.PATH = curPath ? `${codexDir}${path.delimiter}${curPath}` : codexDir;
+      env.CODEX_HOME = spec.codexHome || path.join(home, '.codex');
+      return {
+        cmd: codexBin,
+        args: [
+          'exec',
+          '--json',
+          '-c',
+          'model_provider="openai"',
+          '-m',
+          spec.model,
+          '--sandbox',
+          spec.mode === 'text' ? 'read-only' : 'workspace-write',
+          '--skip-git-repo-check',
+          '-C',
+          spec.cwd,
+          spec.prompt,
+        ],
+        env,
+      };
+    }
+
+    default:
+      throw new Error(`Unknown provider: ${String(spec.provider)}`);
+  }
+};

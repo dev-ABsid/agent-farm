@@ -1,0 +1,365 @@
+// farmd — the Agent Farm daemon (glue owned by the boss).
+//   hooks → mapClaudeHook → store.appendEvent (dedupe) → reduceAgent → store.commitAgent → SSE
+//   farm runs → runner stream → runToAgent → store.commitAgent → SSE
+//   meetings → engine events → store.commitMessage (persisted) / publishEphemeral (typing) → SSE
+import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createStore } from './server/store.ts';
+import { startServer } from './server/http.ts';
+import { mapClaudeHook } from './ingest/claude.ts';
+import { reduceAgent, decayAgent, agentKey } from './ingest/reduce.ts';
+import { readChatTitle } from './ingest/chat-title.ts';
+import { createTranscriptTailer } from './ingest/transcript.ts';
+import { fetchClausona } from './usage/clausona.ts';
+import { loadExtras, extraRecords, loadAccountState, saveAccountState, configMentionsMirai, MIRAI_NOTE, type LiveReading } from './usage/registry.ts';
+import { fetchAgyUsage, agyQuota } from './usage/agy.ts';
+import { fetchCursorPlan, fetchCursorUsage, cursorQuota } from './usage/cursor.ts';
+import { fetchMiraiUsage, miraiReading } from './usage/mirai.ts';
+import { fetchCodexUsage } from './usage/codex.ts';
+import { createRunner } from './runs/runner.ts';
+import { buildArgv } from './runs/argv.ts';
+import { runToAgent, runAgentKey } from './runs/city.ts';
+import { resolveSeats } from './runs/seats.ts';
+import { createMeetingEngine } from './meeting/engine.ts';
+import { prompts } from './meeting/prompts.ts';
+import { createTurnRunner } from './meeting/turn-runner.ts';
+import { refreshScratch } from './meeting/worktree.ts';
+import { createApi } from './api.ts';
+import type { AccountRecord, AgentEvent, AgentRecord, FarmMessage } from './core/types.ts';
+import type { BuildArgv, MeetingConfig } from './core/contracts-s2.ts';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const HOME = process.env.FARM_HOME || join(homedir(), '.agent-farm');
+const PORT = Number(process.env.FARM_PORT || 4800);
+const USAGE_EVERY = 5 * 60_000, TAIL_EVERY = 5_000, DECAY_EVERY = 5_000, PRUNE_EVERY = 60 * 60_000;
+
+// Claude runs launched by farmd are observed through their stream; their hooks would duplicate them as fake bosses.
+const argvNoHooks: BuildArgv = (spec, env) => {
+  const r = buildArgv(spec, env);
+  if (spec.provider === 'claude') r.args.push('--settings', JSON.stringify({ disableAllHooks: true }));
+  // Antigravity text participants: plan mode ends turns after a tool step with an empty reply (seen live), so use
+  // default mode + an explicit no-tools instruction; the turn runner also gives them an empty sandbox cwd.
+  if ((spec.provider === 'agy' || spec.provider === 'agy2') && spec.mode === 'text') {
+    const m = r.args.indexOf('--mode'); if (m >= 0) r.args.splice(m, 2);
+    const p = r.args.lastIndexOf('-p'); if (p >= 0 && p + 1 < r.args.length) r.args[p + 1] = AGY_TEXT_PREFIX + r.args[p + 1];
+  }
+  return r;
+};
+const AGY_TEXT_PREFIX = 'Answer directly in plain text. Do not use any tools, do not read files, do not run commands.\n\n';
+
+const QUOTA_HISTORY = 12;
+
+export async function main() {
+  mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  // Agents we launch (testers especially) need `node`/`npm` even when nvm isn't loaded in this shell.
+  const nodeBin = dirname(process.execPath);
+  if (!(process.env.PATH || '').split(':').includes(nodeBin)) process.env.PATH = `${nodeBin}:${process.env.PATH || ''}`;
+  const store = createStore(join(HOME, 'farm.db'));
+  const tailer = createTranscriptTailer(store);
+  const transcripts = new Map<string, string>();          // agent key → transcript path (paths only)
+  // Tokens used today through Agent Farm, per account — persisted so restarts don't lose them; resets at local midnight.
+  const meterFile = join(HOME, 'metered.json');
+  const today = () => new Date().toLocaleDateString('en-CA');
+  let meterDay = today();
+  const metered = new Map<string, { tokens: number; since: number }>();
+  try { const d = JSON.parse(readFileSync(meterFile, 'utf8')); if (d?.day === meterDay) for (const [k, v] of Object.entries(d.accounts ?? {})) metered.set(k, v as { tokens: number; since: number }); } catch { /* first run */ }
+  const saveMeter = () => { try { const tmp = meterFile + '.tmp'; writeFileSync(tmp, JSON.stringify({ day: meterDay, accounts: Object.fromEntries(metered) }), { mode: 0o600 }); renameSync(tmp, meterFile); } catch { /* best effort */ } };
+  const live = new Map<string, LiveReading>();             // last live reading per extra account (agy quota, cursor plan)
+  let claudeDirs = new Map<string, string>();              // accountId → CLAUDE_CONFIG_DIR (from clausona)
+  const accountState = loadAccountState(HOME);
+  // Last QUOTA_HISTORY quota readings per account (seeded from the persisted records so reloads/restarts don't start empty).
+  const qhist = new Map<string, NonNullable<AccountRecord['quotaHistory']>>();
+  for (const a of store.snapshot().accounts) if (a.quotaHistory?.length) qhist.set(a.id, a.quotaHistory);
+  const recordQuota = (acc: AccountRecord) => {
+    const q = acc.quota;
+    if (!q || (!q.session && !q.weekly) || q.state === 'unavailable' || q.state === 'unknown') return;
+    const t = q.fetchedAt || Date.now(), h = qhist.get(acc.id) ?? [];
+    if (h.length && h[h.length - 1].t >= t) return;       // same (cached) reading
+    h.push({ t, session: q.session?.usedPercent ?? null, weekly: q.weekly?.usedPercent ?? null });
+    qhist.set(acc.id, h.slice(-QUOTA_HISTORY));
+  };
+  const applyAccountState = (acc: AccountRecord): AccountRecord => {
+    const h = qhist.get(acc.id);
+    if (h) acc = { ...acc, quotaHistory: h };
+    if (accountState[acc.id]?.enabled === false) return { ...acc, enabled: false };
+    if (acc.enabled === undefined) return acc;
+    const { enabled: _, ...rest } = acc;
+    return rest;
+  };
+  const isEnabled = (accountId: string): boolean => accountState[accountId]?.enabled !== false;
+
+  let publish: (m: FarmMessage) => void = () => {};
+  let ephemeral: (type: string, data: unknown) => void = () => {};
+
+  const applyEvent = (ev: AgentEvent, now: number) => {
+    if (!store.appendEvent(ev).applied) return;
+    const next = reduceAgent(store.getAgent(agentKey(ev)), ev, now);
+    if (!next) return;
+    publish(store.commitAgent(next));
+    if (next.isBoss && ev.kind === 'session.end') {
+      for (const a of store.snapshot().agents) {
+        if (a.bossKey === next.key && !a.ended && !a.runId) publish(store.commitAgent({ ...a, ended: true, status: 'idle', statusSince: now }));
+      }
+    }
+  };
+  // Phantoms left by earlier versions (lone SubagentStop): no type, task, tool, tokens or run.
+  for (const a of store.snapshot().agents) {
+    if (!a.isBoss && !a.runId && !a.agentType && !a.task && !a.lastTool && !a.tokens.in && !a.tokens.out) store.removeAgent(a.key);
+  }
+
+  const onHook = (provider: string, accountId: string, body: unknown) => {
+    if (provider !== 'claude') return;
+    const now = Date.now();
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    for (const ev of mapClaudeHook(body, { accountId, now })) {
+      if (typeof b.transcript_path === 'string') {
+        const tp = b.transcript_path;
+        transcripts.set(agentKey(ev), ev.agentId ? join(dirname(tp), ev.sessionId, 'subagents', `agent-${ev.agentId}.jsonl`) : tp);
+      }
+      applyEvent(ev, now);
+    }
+  };
+
+  // ───── usage ─────
+  let usageRunning: Promise<number> | null = null;
+  const usage = (refresh = false): Promise<number> => {
+    if (usageRunning) return usageRunning;
+    usageRunning = (async () => {
+      try {
+        const extras = loadExtras(HOME);
+        const expand = (c: string) => c.startsWith('~/') ? join(homedir(), c.slice(2)) : c;
+        const clausonaP = fetchClausona({ refresh });
+        const gptIds = new Set(extras.filter((x) => x.provider === 'gpt').map((x) => x.id));
+        const [claudeAll, ...readings] = await Promise.all([
+          clausonaP,
+          ...extras.map(async (x): Promise<[string, LiveReading] | null> => {
+            if (x.provider === 'agy' && x.command) return [x.id, { quota: agyQuota(await fetchAgyUsage(expand(x.command)), Date.now()) }];
+            if (x.provider === 'gpt') {
+              const home = x.codexHome ? expand(x.codexHome) : join(homedir(), '.codex');
+              const guard = configMentionsMirai(home);       // Mirai isolation guard
+              if (guard) console.warn(`[usage] WARNING: ${join(home, 'config.toml')} mentions Mirai — GPT account ${x.id} must not route to Mirai`);
+              // codex:<name> profiles are read by clausona (→ gpt:<name>, merged below); ~/.codex is not a clausona profile
+              const cl = (await clausonaP).find((a) => a.id === x.id);
+              const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : fetchCodexUsage(home, Date.now());
+              return [x.id, { quota, note: guard ? MIRAI_NOTE : undefined }];
+            }
+            if (x.provider === 'mirai') { const r = miraiReading(await fetchMiraiUsage(join(homedir(), '.local/bin/mirai-usage')), Date.now()); return r ? [x.id, r] : null; }
+            if (x.provider === 'cursor' && x.command) {
+              const [plan, usage] = await Promise.all([fetchCursorPlan(expand(x.command)), fetchCursorUsage(join(homedir(), '.local/bin/cursor-usage'))]);
+              const quota = cursorQuota(usage, Date.now());
+              return plan || quota ? [x.id, { ...(plan ? { plan } : {}), ...(quota ? { quota, note: 'monthly · included usage' } : {}) }] : null;
+            }
+            return null;
+          }),
+        ]);
+        const claude = claudeAll.filter((a) => !gptIds.has(a.id));   // registered GPT extras are rendered from extraRecords
+        for (const r of readings) if (r) live.set(r[0], { ...live.get(r[0]), ...r[1] });
+        if (claude.length) claudeDirs = new Map(claude.filter((a) => a.configDir).map((a) => [a.id, a.configDir as string]));
+        const raw = [...claude, ...extraRecords(extras, Date.now(), metered, live)];
+        raw.forEach(recordQuota);
+        const accounts = raw.map(applyAccountState);
+        for (const acc of accounts) publish(store.commitAccount(acc));
+        return accounts.length;
+      } finally { usageRunning = null; }
+    })();
+    return usageRunning;
+  };
+  const addMetered = (accountId: string, tokens: number) => {
+    if (!tokens) return;
+    if (today() !== meterDay) { meterDay = today(); metered.clear(); }
+    const m = metered.get(accountId) ?? { tokens: 0, since: Date.now() };
+    m.tokens += tokens; metered.set(accountId, m); saveMeter();
+    const extra = extraRecords(loadExtras(HOME), Date.now(), metered, live).find((a) => a.id === accountId);
+    if (extra) publish(store.commitAccount(applyAccountState(extra)));
+  };
+
+  const codexHomes = () => {
+    const expand = (c: string) => c.startsWith('~/') ? join(homedir(), c.slice(2)) : c;
+    const m = new Map<string, string>();
+    for (const x of loadExtras(HOME)) {
+      if (x.provider === 'gpt') m.set(x.id, x.codexHome ? expand(x.codexHome) : join(homedir(), '.codex'));
+    }
+    return m;
+  };
+
+  // ───── runs (farm run) → city ─────
+  const runner = createRunner({
+    home: homedir(),
+    buildArgv: argvNoHooks,
+    claudeDirs: () => claudeDirs,
+    codexHomes,
+    isEnabled,
+    resolveSeat: (seat) => {
+      try {
+        return resolveSeats([seat])[0];
+      } catch {
+        return undefined;
+      }
+    },
+    onPhaseChange: (run, prev, next) => {
+      console.log(`[run ${run.id}] phase ${prev ?? 'init'} → ${next}${run.diagnosis ? ' · ' + run.diagnosis : ''}`);
+    },
+  });
+  runner.onUpdate((run, u) => {
+    if (run.id.startsWith('mtg-')) return;               // meeting turns live in the meeting room, not as city agents
+    const now = Date.now();
+    const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
+    if (next) publish(store.commitAgent(next));
+    if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running') addMetered(run.spec.accountId, run.tokens.in + run.tokens.out);
+  });
+
+  // ───── meetings ─────
+  const textSandbox = join(HOME, 'sandbox-empty'); mkdirSync(textSandbox, { recursive: true });
+  const turnRunner = createTurnRunner(runner, {
+    claudeDirs: () => claudeDirs, codexHomes, textSandbox,
+    beforeTools: (cwd) => { const cfg = meetingCwds.get(cwd); if (cfg) refreshScratch(cfg.cwd, cwd); },
+    onFinished: (accountId, _provider, t) => addMetered(accountId, t.in + t.out),
+  });
+  const meetingCwds = new Map<string, MeetingConfig>();    // tester scratch dir → meeting config
+  const engine = createMeetingEngine({ dbPath: join(HOME, 'meetings.db'), runner: turnRunner, prompts });
+  for (const m of engine.list()) { const s = engine.get(m.id); if (s) meetingCwds.set(s.config.testCwd, s.config as MeetingConfig); }
+  engine.on((ev) => {
+    if (ev.type === 'seat') ephemeral('meeting.seat', { meetingId: ev.meetingId, seat: ev.seat });
+    else if (ev.type === 'message') publish(store.commitMessage('meeting.message', { meetingId: ev.meetingId, message: ev.message }));
+    else if (ev.type === 'state') {
+      publish(store.commitMessage('meeting.state', ev));
+      if (ev.state === 'finalized') {
+        const snap = engine.get(ev.meetingId);
+        if (snap?.plan) {
+          const planDir = join(snap.config.cwd, '.farm', 'meetings', snap.config.id);
+          const planPath = join(planDir, 'plan.md');
+          const votesList = snap.plan.votes.map((v) => `${v.seat} (${v.vote.toUpperCase()})`).join(', ');
+          const header = [
+            `# ${snap.config.title}`,
+            `Date: ${new Date().toISOString()}`,
+            `Version: v${snap.plan.version}`,
+            `Votes: ${votesList}`,
+            '',
+            '---',
+            '',
+          ].join('\n');
+          try {
+            mkdirSync(planDir, { recursive: true });
+            writeFileSync(planPath, header + snap.plan.text, 'utf8');
+            publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized · plan v${snap.plan.version} saved to ${planPath}` }));
+          } catch (err) {
+            publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized (failed to write ${planPath}: ${(err as Error).message})` }));
+          }
+        }
+      }
+    }
+    else if (ev.type === 'digest') publish(store.commitMessage('meeting.digest', { meetingId: ev.meetingId, digest: ev.digest }));
+  });
+
+  const setAccountEnabled = async (id: string, enabled: boolean): Promise<AccountRecord | null> => {
+    const existing = store.snapshot().accounts.find((a) => a.id === id)
+      ?? extraRecords(loadExtras(HOME), Date.now(), metered, live).find((a) => a.id === id);
+    if (!existing) return null;
+    accountState[id] = { enabled };
+    saveAccountState(HOME, accountState);
+    const updated = applyAccountState(existing);
+    publish(store.commitAccount(updated));
+    return updated;
+  };
+
+  const api = createApi({
+    runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
+    isEnabled, setAccountEnabled,
+    onMeetingCreated: (cfg) => {
+      meetingCwds.set(cfg.testCwd, cfg);
+      publish(store.commitMessage('meeting.created', { meetingId: cfg.id, title: cfg.title, participants: cfg.participants, testers: cfg.testers }));
+    },
+  });
+
+  const server = await startServer({ store, port: PORT, host: '127.0.0.1', uiDir: join(ROOT, 'ui'), onHook, api });
+  publish = (m) => server.broadcaster.publish(m);
+  ephemeral = (t, d) => server.broadcaster.publishEphemeral(t, d);
+
+  // ───── chat titles: bosses show the session's Claude Code title (ai-title / user rename) ─────
+  const titles = () => {
+    for (const [key, path] of transcripts) {
+      const rec = store.getAgent(key);
+      if (!rec || !rec.isBoss || rec.ended || !existsSync(path)) continue;
+      const t = readChatTitle(path);
+      if (!t || (rec as AgentRecord & { title?: string }).title === t) continue;
+      publish(store.commitAgent({ ...rec, title: t } as AgentRecord));
+    }
+  };
+  // ───── timers ─────
+  const tail = () => {
+    const now = Date.now();
+    for (const [key, path] of transcripts) {
+      const rec = store.getAgent(key);
+      if (!rec || now - rec.lastEventAt > 30 * 60_000) { if (!rec || rec.ended) transcripts.delete(key); continue; }
+      if (!existsSync(path)) continue;
+      const d = tailer.poll(path, key);
+      if (d.records.length === 0) {
+        d.commit();
+        continue;
+      }
+      const msgs: FarmMessage[] = [];
+      store.transaction(() => {
+        for (const r of d.records) {
+          const ev: AgentEvent = {
+            id: r.eventId,
+            ts: now,
+            source: 'tail',
+            provider: rec.provider,
+            accountId: rec.accountId,
+            sessionId: rec.sessionId,
+            ...(rec.agentId ? { agentId: rec.agentId } : {}),
+            kind: 'usage',
+            tokens: r.tokens,
+            ...(r.model ? { model: r.model } : {}),
+          };
+          if (!store.appendEvent(ev).applied) continue;
+          const next = reduceAgent(store.getAgent(agentKey(ev)), ev, now);
+          if (next) msgs.push(store.commitAgent(next));
+        }
+        store.setCheckpoint(path, d.checkpoint);
+      });
+      for (const m of msgs) publish(m);
+      d.commit();
+    }
+  };
+  const decay = () => {
+    const now = Date.now();
+    for (const rec of store.snapshot().agents as AgentRecord[]) {
+      if (rec.runId && runner.get(rec.runId)?.status === 'running') continue;
+      const age = now - rec.lastEventAt;
+      if (
+        (rec.ended && age > 15 * 60_000) ||
+        (!rec.isBoss && rec.status === 'idle' && age > 6 * 60 * 60_000) ||
+        (rec.isBoss && age > 12 * 60 * 60_000)
+      ) {
+        const msg = store.removeAgent(rec.key);
+        if (msg) publish(msg);
+        transcripts.delete(rec.key);
+        continue;
+      }
+      if (rec.ended && rec.status === 'idle') continue;
+      const next = decayAgent(rec, now);
+      if (next) publish(store.commitAgent(next));
+    }
+  };
+  const timers = [
+    setInterval(tail, TAIL_EVERY), setInterval(titles, 15_000), setInterval(decay, DECAY_EVERY),
+    setInterval(() => usage(), USAGE_EVERY), setInterval(() => store.prune(Date.now()), PRUNE_EVERY),
+  ];
+  usage();
+  console.log(`farmd listening on http://localhost:${server.port}  (db: ${join(HOME, 'farm.db')})`);
+
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return; stopping = true;
+    timers.forEach(clearInterval);
+    await engine.shutdown().catch(() => {});
+    await runner.shutdown().catch(() => {});
+    await server.close(); store.close(); process.exit(0);
+  };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) main();

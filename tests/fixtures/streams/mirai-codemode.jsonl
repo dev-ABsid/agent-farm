@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a22188-2c25-7531-856c-dce86514e4ad"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll create `a.txt` containing `hi`."}}
+{"type":"item.started","item":{"id":"item_1","type":"file_change","changes":[{"path":"/home/ab/Documents/tmp/s2j-probe/a.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"file_change","changes":[{"path":"/home/ab/Documents/tmp/s2j-probe/a.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Created [a.txt](/home/ab/Documents/tmp/s2j-probe/a.txt) containing `hi`."}}
+{"type":"turn.completed","usage":{"input_tokens":14141,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":27,"reasoning_output_tokens":0}}

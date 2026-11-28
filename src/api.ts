@@ -1,0 +1,165 @@
+// JSON API under /api/* (owned by the boss). Used by the UI and the `farm` CLI.
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { isAbsolute, resolve, basename } from 'node:path';
+import type { Runner, RunSpec, RunProvider, MeetingEngine, MeetingConfig, MeetingCommand } from './core/contracts-s2.ts';
+import type { AccountRecord } from './core/types.ts';
+import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALLBACK_SEATS, type SeatInput } from './runs/seats.ts';
+import { scratchDirFor, refreshScratch } from './meeting/worktree.ts';
+
+type Res = { status: number; body: unknown };
+const ok = (body: unknown): Res => ({ status: 200, body });
+const bad = (error: string, status = 400): Res => ({ status, body: { error } });
+const PROVIDERS = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'mirai', 'gpt']);
+
+export interface ApiDeps {
+  runner: Runner;
+  engine: MeetingEngine;
+  claudeDirs: () => Map<string, string>;
+  codexHomes?: () => Map<string, string>;
+  refreshUsage: (refresh: boolean) => Promise<number>;
+  defaultCwd: string;
+  onMeetingCreated: (cfg: MeetingConfig) => void;
+  isEnabled: (accountId: string) => boolean;
+  setAccountEnabled: (id: string, enabled: boolean) => Promise<AccountRecord | null>;
+}
+
+const readCapped = (file: string, cap: number) => {
+  const p = resolve(file);
+  if (!existsSync(p) || !statSync(p).isFile()) throw new Error(`file not found: ${file}`);
+  const t = readFileSync(p, 'utf8');
+  return t.length > cap ? t.slice(0, cap) + '\n…[truncated]' : t;
+};
+
+export function createApi(d: ApiDeps) {
+  return async (method: string, path: string, body: unknown, query: Record<string, string>): Promise<Res> => {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const seg = path.split('/').filter(Boolean);
+
+    if (method === 'POST' && path === '/usage/refresh') return ok({ accounts: await d.refreshUsage(true), at: Date.now() });
+    if (method === 'GET' && path === '/seats') return ok({ aliases: SEAT_ALIASES, toolCapable: [...TOOL_CAPABLE] });
+
+    // ───── accounts ─────
+    if (seg[0] === 'accounts' && seg.length === 3 && seg[2] === 'enabled' && method === 'POST') {
+      if (typeof b.enabled !== 'boolean') return bad('enabled (boolean) is required');
+      let id: string;
+      try { id = decodeURIComponent(seg[1]); } catch { return bad('invalid account id'); }
+      const account = await d.setAccountEnabled(id, b.enabled);
+      if (!account) return bad(`account not found: ${id}`, 404);
+      return ok({ ok: true, account });
+    }
+
+    // ───── runs ─────
+    if (seg[0] === 'runs') {
+      if (method === 'GET' && seg.length === 1) return ok({ runs: d.runner.list() });
+      if (method === 'POST' && seg.length === 1) {
+        let provider = b.provider as RunProvider | undefined, model = b.model as string | undefined, accountId = b.accountId as string | undefined;
+        if (b.seat) { const [s] = resolveSeats([b.seat]); provider ??= s.provider; model ??= s.model; accountId ??= s.accountId; }
+        if (!provider || !PROVIDERS.has(provider)) return bad(`provider must be one of ${[...PROVIDERS].join(', ')} (or give "seat")`);
+        if (!model) return bad('model is required (or give "seat")');
+        const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
+        if (!isAbsolute(cwd) || !existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
+        let prompt = typeof b.prompt === 'string' ? b.prompt : '';
+        if (b.taskFile) prompt = `${prompt ? prompt + '\n\n' : ''}Your task (from ${b.taskFile}):\n\n${readCapped(resolve(cwd, b.taskFile), 60_000)}`;
+        if (b.briefFile) prompt = `Team brief (from ${b.briefFile}):\n\n${readCapped(resolve(cwd, b.briefFile), 30_000)}\n\n---\n\n${prompt}`;
+        if (!prompt.trim()) return bad('prompt or taskFile is required');
+        accountId ??= DEFAULT_ACCOUNT[provider];
+        if (!d.isEnabled(accountId)) return bad(`account ${accountId} is switched off`, 409);
+        const dir = provider === 'claude' ? d.claudeDirs().get(accountId) : undefined;
+        const codexHome = provider === 'gpt' ? d.codexHomes?.().get(accountId) : undefined;
+        const hasSeat = typeof b.seat === 'string' && b.seat.length > 0;
+        const defaultFallbacks = hasSeat ? (DEFAULT_FALLBACK_SEATS[b.seat] ?? []) : undefined;
+        const retry =
+          b.retry && typeof b.retry === 'object'
+            ? {
+                max: typeof b.retry.max === 'number' ? b.retry.max : 1,
+                ...(Array.isArray(b.retry.fallbackSeats)
+                  ? { fallbackSeats: b.retry.fallbackSeats.map(String) }
+                  : defaultFallbacks
+                    ? { fallbackSeats: defaultFallbacks }
+                    : {}),
+              }
+            : hasSeat
+              ? { max: 1, fallbackSeats: defaultFallbacks ?? [] }
+              : undefined;
+        const spec: RunSpec = {
+          requestId: b.requestId || `run-${randomUUID().slice(0, 8)}`, provider, model, prompt, cwd, accountId,
+          mode: b.mode === 'text' ? 'text' : 'tools', ...(dir ? { claudeConfigDir: dir } : {}),
+          ...(codexHome ? { codexHome } : {}),
+          ...(b.timeoutMs ? { timeoutMs: Number(b.timeoutMs) } : {}),
+          ...(retry ? { retry } : {}),
+          label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),
+          ...(b.room ? { room: String(b.room) } : {}), ...(b.bossKey ? { bossKey: String(b.bossKey) } : {}),
+        };
+        try {
+          return ok({ run: d.runner.start(spec) });
+        } catch (err) {
+          const code = (err as { code?: string; statusCode?: number })?.code;
+          const status = (err as { statusCode?: number })?.statusCode;
+          if (code === 'CIRCUIT_OPEN' || status === 503) {
+            return bad(err instanceof Error ? err.message : String(err), 503);
+          }
+          throw err;
+        }
+      }
+      const run = d.runner.get(seg[1]);
+      if (!run) return bad('run not found', 404);
+      if (method === 'GET' && seg.length === 2) return ok({ run: query.wait ? await d.runner.wait(run.id) : run });
+      if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.runner.cancel(run.id) });
+    }
+
+    // ───── meetings ─────
+    if (seg[0] === 'meetings') {
+      if (method === 'GET' && seg.length === 1) return ok({ meetings: d.engine.list().map((m) => d.engine.get(m.id)) });
+      if (method === 'POST' && seg.length === 1) {
+        if (!b.title || !b.agenda) return bad('title and agenda are required');
+        const taken = new Set<string>(['host', 'user', 'system']);
+        const participants = resolveSeats((b.participants || []) as SeatInput[], taken);
+        const testers = resolveSeats((b.testers || []) as SeatInput[], taken);
+        if (participants.length < 2 || participants.length > 6) return bad('a meeting needs 2–6 participants');
+        if (testers.length > 3) return bad('at most 3 testers');
+        const notTool = testers.find((t) => !TOOL_CAPABLE.has(t.provider));
+        if (notTool) return bad(`tester "${notTool.id}" can't run commands (Mirai is text-only); use haiku, deepseek-low, flash or flash2`);
+        const disabled = [...participants, ...testers].find((s) => !d.isEnabled(s.accountId));
+        if (disabled) return bad(`account ${disabled.accountId} is switched off`, 409);
+        const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
+        if (!existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
+        let evidence = typeof b.evidence === 'string' ? b.evidence : '';
+        for (const f of (b.evidenceFiles || []) as string[]) evidence += `\n\n### ${f}\n${readCapped(resolve(cwd, f), 6_000)}`;
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+        const id = `m-${stamp}-${randomUUID().slice(0, 4)}`;
+        const testCwd = scratchDirFor(id);
+        if (testers.length) refreshScratch(cwd, testCwd);
+        const cfg: MeetingConfig = {
+          id, title: String(b.title).slice(0, 120), agenda: String(b.agenda), evidence: evidence.slice(0, 12_000),
+          participants, testers, rounds: Array.isArray(b.rounds) && b.rounds.length ? b.rounds.map(Number) : [60, 120],
+          cwd, testCwd: testers.length ? testCwd : cwd, checkpointEvery: Number(b.checkpointEvery) || 20,
+          turnTimeoutMs: Number(b.turnTimeoutMs) || 180_000, testTimeoutMs: Number(b.testTimeoutMs) || 600_000,
+        };
+        d.engine.create(cfg);
+        d.onMeetingCreated(cfg);
+        if (b.start !== false) d.engine.command(id, `start-${id}`, { type: 'start' });
+        return ok({ id, meeting: d.engine.get(id) });
+      }
+      const m = d.engine.get(seg[1]);
+      if (!m) return bad('meeting not found', 404);
+      if (method === 'GET' && seg.length === 2) return ok({ meeting: m });
+      if (method === 'POST' && seg[2] === 'command') {
+        const cmd = b.cmd as MeetingCommand | undefined;
+        if (!cmd || typeof cmd.type !== 'string') return bad('cmd {type, …} required');
+        return ok(d.engine.command(m.config.id, String(b.clientId || randomUUID()), cmd));
+      }
+      if (method === 'GET' && seg[2] === 'digest') {
+        const after = Number(query.after ?? m.lastDigestSeq);
+        const timeoutMs = Math.min(Number(query.timeout ?? 600) * 1000, 30 * 60_000);
+        return ok({ digest: await d.engine.waitDigest(m.config.id, after, timeoutMs), meeting: summaryOf(d.engine.get(m.config.id)) });
+      }
+    }
+    return bad('not found', 404);
+  };
+}
+
+function summaryOf(m: ReturnType<MeetingEngine['get']>) {
+  if (!m) return null;
+  return { id: m.config.id, title: m.config.title, state: m.state, holdReason: m.holdReason, round: m.round, counted: m.counted, limit: m.limit, inFlight: m.inFlight };
+}

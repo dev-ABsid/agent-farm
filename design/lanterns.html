@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lantern designs</title>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Space+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1600px;background:radial-gradient(1100px 600px at 75% -10%,rgba(90,60,200,.28),transparent 60%),radial-gradient(900px 500px at 10% 110%,rgba(255,138,92,.12),transparent 60%),#070a18;color:#e8ecff;font-family:"Space Grotesk",sans-serif}
+.wrap{padding:40px 48px 44px}
+header{display:flex;align-items:flex-end;gap:20px}
+h1{font-family:Fredoka;font-weight:700;font-size:40px} h1 span{color:#ffcf5a}
+.sub{color:#8b94bb;font-size:15px;margin-top:4px}
+.credit{margin-left:auto;text-align:right;font-family:"JetBrains Mono";font-size:12px;color:#566089;line-height:1.6}
+h2{font-family:Fredoka;font-weight:600;font-size:22px;margin:26px 0 12px;display:flex;align-items:baseline;gap:12px}
+h2 small{font-family:"Space Grotesk";font-weight:400;font-size:13.5px;color:#8b94bb}
+.tbl{display:grid;grid-template-columns:150px repeat(6,1fr);gap:10px;align-items:stretch}
+.tbl.b7{grid-template-columns:150px repeat(7,1fr)}
+.colh{font-family:Fredoka;font-weight:600;font-size:15px;text-align:center;align-self:end;padding-bottom:2px}
+.rowh{border-radius:18px;padding:14px;background:linear-gradient(180deg,#171c44,#0e1230);border:1px solid rgba(140,160,255,.18);display:flex;flex-direction:column;justify-content:center}
+.rowh b{font-family:Fredoka;font-size:20px} .rowh span{font-size:12px;color:#8b94bb}
+.cell{border-radius:18px;background:radial-gradient(80% 70% at 50% 40%,rgba(140,160,255,.08),transparent 70%),linear-gradient(180deg,#121637,#0c0f2a);border:1px solid rgba(140,160,255,.14);display:grid;place-items:center;padding:6px}
+.cell svg{width:128px;height:128px;overflow:visible}
+.tbl.b7 .cell svg{width:118px;height:118px}
+.strip{display:flex;align-items:center;gap:22px;margin-top:14px;padding:12px 18px;border-radius:18px;background:rgba(140,160,255,.05);border:1px solid rgba(140,160,255,.12)}
+.strip .lbl{font-family:"JetBrains Mono";font-size:12px;color:#8b94bb;letter-spacing:.12em;width:170px}
+.strip svg{width:64px;height:64px;overflow:visible}
+.gear{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.gp{border-radius:20px;border:1px solid rgba(140,160,255,.18);background:linear-gradient(180deg,#141a3f,#0d112c);padding:12px 16px;display:flex;align-items:center;gap:8px}
+.gp div{flex:1} .gp h3{font-family:Fredoka;font-weight:600;font-size:18px} .gp p{font-size:12px;color:#8b94bb}
+.gp svg{width:104px;height:104px;overflow:visible}
+</style></head>
+<body><div class="wrap" id="root"></div>
+<script src="../ui/characters.js"></script>
+<script>
+const { workerSVG, bossSVG } = AFChars;
+const ACC = [["Claude", "#ff8a5c"], ["Codex", "#34e0a8"], ["Cursor", "#7fb0ff"]];
+const WS = [["working", "Working"], ["thinking", "Thinking"], ["waiting", "Needs approval"], ["error", "Failing"], ["done", "Done"], ["idle", "Sleeping"]];
+const BS = [["working", "Working"], ["thinking", "Planning"], ["delegating", "Delegating"], ["waiting", "Needs you"], ["error", "Failing"], ["done", "Done"], ["idle", "Resting"]];
+const TEAMS = [["beacon", "Beacon", "Signal crown", "#ffcf5a"], ["orbit", "Orbit", "Satellite ring", "#5fe0ff"], ["prism", "Prism", "Crystal crest", "#ff8fd8"]];
+let h = `<header><div><h1>Agent Farm · <span>Lantern crew</span></h1><div class="sub">Codex's lantern characters, faces and status props, redrawn in the Agent Farm neon style: glossy bodies, rim light, glow.</div></div>
+  <div class="credit">shapes &amp; faces: Codex gpt-6.1-sol “Pocket Lanterns”<br>rendering, color &amp; glow: Agent Farm</div></header>`;
+h += `<h2>Workers <small>body color = account · face + prop = status</small></h2><div class="tbl"><div></div>${WS.map(([, l]) => `<div class="colh">${l}</div>`).join("")}`;
+for (const [name, col] of ACC) h += `<div class="rowh"><b style="color:${col}">${name}</b><span>Lantern worker</span></div>` + WS.map(([st]) => `<div class="cell">${workerSVG("w" + name + st, st, { species: "lantern", color: col, exact: true })}</div>`).join("");
+h += `</div><div class="strip"><span class="lbl">64 PX CHECK</span>${WS.map(([st], i) => workerSVG("s" + st, st, { species: "lantern", color: ACC[i % 3][1], exact: true })).join("")}</div>`;
+h += `<h2>Room gear <small>added by the room the worker is in</small></h2><div class="gear">`;
+for (const [role, title, desc, col] of [["dev", "Development", "Headset with mic", "#ff8a5c"], ["research", "Research & Review", "Specs + magnifier", "#34e0a8"], ["test", "Testing Lab", "Goggles + flask", "#7fb0ff"]])
+  h += `<div class="gp"><div><h3>${title}</h3><p>${desc}</p></div>${workerSVG("g" + role, "working", { species: "lantern", color: col, exact: true, role })}${workerSVG("g2" + role, "thinking", { species: "lantern", color: col, exact: true, role })}</div>`;
+h += `</div><h2>Bosses <small>three crests · body glows in the boss's team color</small></h2><div class="tbl b7"><div></div>${BS.map(([, l]) => `<div class="colh">${l}</div>`).join("")}`;
+for (const [kind, name, desc, col] of TEAMS) h += `<div class="rowh"><b style="color:${col}">${name}</b><span>${desc}</span></div>` + BS.map(([st]) => `<div class="cell">${bossSVG("b" + kind + st, st, { kind, color: col })}</div>`).join("");
+h += `</div>`;
+document.getElementById("root").innerHTML = h;
+document.body.dataset.h = document.documentElement.scrollHeight;
+</script></body></html>

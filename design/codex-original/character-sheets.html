@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Farm — Pocket Lanterns</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    padding: 32px;
+    background: #111526;
+    color: #f7efd9;
+    font: 15px/1.5 system-ui, sans-serif;
+  }
+  main { max-width: 1440px; margin: auto }
+  h1 { margin: 0; font-size: 28px; letter-spacing: -.6px }
+  p { max-width: 780px; color: #bfc4d6 }
+  nav { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0 }
+  button {
+    border: 1px solid #58607c;
+    border-radius: 12px;
+    padding: 11px 17px;
+    color: #fff4df;
+    background: #2a3049;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover { background: #3a4261 }
+  button:disabled { opacity: .5; cursor: wait }
+  .sheet {
+    overflow: hidden;
+    border: 1px solid #3c435e;
+    border-radius: 20px;
+    margin: 24px 0;
+    background: #191e32;
+  }
+  .sheet > svg { display: block; width: 100%; height: auto }
+  #message { min-height: 24px; color: #efdca6 }
+  @media print {
+    body { padding: 0; background: white }
+    header { display: none }
+    .sheet { border: 0; break-after: page }
+  }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Agent Farm / Pocket Lanterns</h1>
+  <p>
+    A cozy nocturnal crew. Account color lives in the body; status lives
+    in the expression and props. Three bosses have their own recognizable
+    crests, even when their account colors match.
+  </p>
+  <nav aria-label="Download character sheets">
+    <button data-export="workers">Export workers PNG</button>
+    <button data-export="bosses">Export bosses PNG</button>
+    <button id="readme">Download README.md</button>
+  </nav>
+  <div id="message" role="status"></div>
+</header>
+<section class="sheet" id="workers" aria-label="Worker character sheet"></section>
+<section class="sheet" id="bosses" aria-label="Boss character sheet"></section>
+</main>
+
+<script>
+"use strict";
+
+const NS = "http://www.w3.org/2000/svg";
+const ink = "#25283d";
+const cream = "#fff1d4";
+const accounts = [
+  { name: "Claude", color: "#f7a367", light: "#ffd5a5", dark: "#b96245" },
+  { name: "Codex",  color: "#85d5a3", light: "#c9f2bc", dark: "#418f78" },
+  { name: "Cursor", color: "#83bdfa", light: "#c5e5ff", dark: "#527ebf" }
+];
+const states = [
+  { key: "working", label: "Working", caption: "Making steady progress", code: "01" },
+  { key: "thinking", label: "Thinking", caption: "Finding the next move", code: "02" },
+  { key: "approval", label: "Needs approval", caption: "Waiting for your decision", code: "03" },
+  { key: "failing", label: "Failing", caption: "Something needs fixing", code: "04" },
+  { key: "done", label: "Done", caption: "Task complete", code: "05" },
+  { key: "sleeping", label: "Sleeping", caption: "Resting until assigned", code: "06" }
+];
+const bossNames = ["Beacon", "Orbit", "Prism"];
+
+function path(d, extra = "") {
+  return `<path d="${d}" ${extra}/>`;
+}
+function star(x, y, size, fill = cream) {
+  return `<path d="M0 -10 L3 -3 L10 0 L3 3 L0 10 L-3 3 L-10 0 L-3 -3 Z"
+    transform="translate(${x} ${y}) scale(${size / 10})"
+    fill="${fill}" stroke="${ink}" stroke-width="2.5"/>`;
+}
+function eye(x, y, r = 3) {
+  return `<ellipse cx="${x}" cy="${y}" rx="${r}" ry="${r + 1}" fill="${ink}" stroke="none"/>`;
+}
+function face(state) {
+  let eyes = eye(41, 48) + eye(59, 48);
+  let mouth = path("M46 59 Q50 62 54 59", 'fill="none"');
+  if (state === "working") {
+    eyes = path("M37 47 L43 48 M57 48 L63 47", 'fill="none"');
+    mouth = path("M47 59 L53 59", 'fill="none"');
+  }
+  if (state === "thinking") {
+    eyes = eye(43, 47) + eye(61, 47);
+    mouth = path("M49 60 Q52 57 55 59", 'fill="none"');
+  }
+  if (state === "approval") {
+    eyes = eye(41, 48, 3.5) + eye(59, 48, 3.5);
+    mouth = `<ellipse cx="50" cy="60" rx="3" ry="3.5" fill="${ink}" stroke="none"/>`;
+  }
+  if (state === "failing") {
+    eyes = path("M37 45 L44 48 L38 51 M63 45 L56 48 L62 51", 'fill="none"');
+    mouth = path("M45 62 Q50 56 55 62", 'fill="none"');
+  }
+  if (state === "done") {
+    eyes = path("M37 49 Q41 41 45 49 M55 49 Q59 41 63 49", 'fill="none"');
+    mouth = path("M44 58 Q50 70 56 58 Z", `fill="${ink}"`);
+  }
+  if (state === "sleeping") {
+    eyes = path("M37 49 Q41 53 45 49 M55 49 Q59 53 63 49", 'fill="none"');
+    mouth = `<ellipse cx="50" cy="60" rx="3" ry="2" fill="${ink}" stroke="none"/>`;
+  }
+  return `<g stroke="${ink}" stroke-width="2.7" stroke-linecap="round"
+    stroke-linejoin="round">${eyes}${mouth}</g>`;
+}
+function statusProp(state, a) {
+  switch (state) {
+    case "working":
+      return `<g stroke="${ink}" stroke-width="2.5" stroke-linejoin="round">
+        <rect x="14" y="69" width="72" height="21" rx="7" fill="${cream}"/>
+        <path d="M25 76 L29 79 L25 82 M35 82 H45 M56 76 H74 M56 82 H67"
+          fill="none" stroke-linecap="round"/>
+        <path d="M13 38 L8 34 M14 46 H7 M87 38 L92 34"
+          fill="none" stroke="${cream}" stroke-linecap="round"/>
+      </g>`;
+    case "thinking":
+      return `<g stroke="${ink}" stroke-width="2.5">
+        <circle cx="77" cy="27" r="3" fill="${cream}"/>
+        <circle cx="85" cy="19" r="4" fill="${cream}"/>
+        <rect x="67" y="-1" width="37" height="18" rx="9" fill="${cream}"/>
+        <g fill="${ink}" stroke="none">
+          <circle cx="77" cy="8" r="2"/><circle cx="85" cy="8" r="2"/>
+          <circle cx="93" cy="8" r="2"/>
+        </g>
+      </g>`;
+    case "approval":
+      return `<g stroke="${ink}" stroke-width="2.5" stroke-linejoin="round">
+        <path d="M74 6 H95 Q100 6 100 11 V28 Q100 33 95 33 H86 L77 40 V33 H74
+          Q69 33 69 28 V11 Q69 6 74 6Z" fill="${cream}"/>
+        <path d="M85 13 V22" stroke-linecap="round"/>
+        <circle cx="85" cy="27" r="1.5" fill="${ink}" stroke="none"/>
+        <path d="M77 63 Q86 52 90 57 L86 65 Q98 59 99 65
+          Q94 77 82 77" fill="${a.light}"/>
+      </g>`;
+    case "failing":
+      return `<g stroke="${ink}" stroke-width="2.5" stroke-linejoin="round">
+        <path d="M82 28 L89 17 L88 27 L97 25 L88 40 L89 30 Z" fill="#f5cb76"/>
+        <rect x="15" y="68" width="25" height="12" rx="4" fill="${cream}"
+          transform="rotate(-24 27 74)"/>
+        <path d="M25 70 L29 78 M23 76 L31 72" stroke="${a.dark}" stroke-width="2"/>
+        <path d="M13 34 Q6 43 13 45 Q20 43 13 34" fill="#c5e5ff"/>
+      </g>`;
+    case "done":
+      return `<g stroke="${ink}" stroke-width="2.5" stroke-linecap="round"
+        stroke-linejoin="round">
+        <circle cx="82" cy="74" r="13" fill="${cream}"/>
+        <path d="M76 74 L80 78 L88 69" fill="none"/>
+        ${star(14, 26, 7)}${star(88, 20, 5)}
+      </g>`;
+    case "sleeping":
+      return `<g stroke="${ink}" stroke-width="2.5" stroke-linejoin="round">
+        <path d="M23 64 Q50 70 77 64 L80 80 Q50 92 20 80 Z" fill="#687293"/>
+        <path d="M27 73 Q50 79 73 73" fill="none" stroke="#a7b0d3"/>
+        <path d="M83 31 H92 L83 40 H92 M91 12 H103 L91 24 H103"
+          fill="none" stroke="${cream}" stroke-linecap="round"/>
+        ${star(31, 76, 3, "#e1d0a2")}
+      </g>`;
+  }
+}
+function crest(kind, a) {
+  if (kind === 0) {
+    return `<path d="M23 25 L20 4 L37 13 L50 -8 L63 13 L80 4 L77 25Z"
+      fill="${cream}" stroke="${ink}" stroke-width="3" stroke-linejoin="round"/>
+      ${star(50, 9, 5, a.color)}`;
+  }
+  if (kind === 1) {
+    return `<ellipse cx="50" cy="15" rx="40" ry="11" transform="rotate(-14 50 15)"
+      fill="none" stroke="${ink}" stroke-width="9"/>
+      <ellipse cx="50" cy="15" rx="40" ry="11" transform="rotate(-14 50 15)"
+      fill="none" stroke="${cream}" stroke-width="4"/>
+      <circle cx="86" cy="5" r="6" fill="${a.color}" stroke="${ink}" stroke-width="3"/>`;
+  }
+  return `<path d="M23 24 L29 4 L41 14 L50 -8 L59 14 L71 4 L77 24Z"
+    fill="${cream}" stroke="${ink}" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M50 0 L56 10 L50 18 L44 10 Z" fill="${a.color}" stroke="${ink}"
+      stroke-width="2"/>`;
+}
+function character(a, state, boss = false, kind = 0) {
+  const tilt = state === "sleeping" ? -7 : state === "failing" ? 5 : 0;
+  const body = boss
+    ? kind === 0
+      ? "M20 35 Q20 20 35 20 H65 Q80 20 80 35 V62 Q80 79 50 83 Q20 79 20 62Z"
+      : kind === 1
+      ? "M17 43 Q17 20 50 20 Q83 20 83 43 V57 Q83 82 50 84 Q17 82 17 57Z"
+      : "M29 22 H71 L84 44 L78 69 L50 85 L22 69 L16 44Z"
+    : "M24 37 Q24 25 38 24 H62 Q76 25 76 37 V61 Q76 77 50 82 Q24 77 24 61Z";
+  return `<g stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="50" cy="99" rx="${boss ? 30 : 23}" ry="4"
+      fill="#080c1b" opacity=".5"/>
+    <g transform="rotate(${tilt} 50 52)">
+      ${boss ? `<path d="M24 51 L8 70 L27 73 M76 51 L92 70 L73 73"
+        fill="${a.dark}" stroke="${ink}" stroke-width="3"/>` : ""}
+      <path d="M26 46 Q8 36 14 58 L25 64 M74 46 Q92 36 86 58 L75 64"
+        fill="${a.light}" stroke="${ink}" stroke-width="3"/>
+      <path d="${body}" fill="${a.color}" stroke="${ink}" stroke-width="3.2"/>
+      <path d="M31 36 Q33 30 42 30" fill="none" stroke="${a.light}" stroke-width="5"/>
+      <ellipse cx="33" cy="57" rx="5" ry="2.5" fill="${a.dark}" opacity=".4"/>
+      <ellipse cx="67" cy="57" rx="5" ry="2.5" fill="${a.dark}" opacity=".4"/>
+      ${boss ? crest(kind, a) : `
+        <path d="M44 24 Q40 15 48 12 Q55 12 55 20 L53 24"
+          fill="${a.light}" stroke="${ink}" stroke-width="3"/>
+      `}
+      ${face(state)}
+      ${boss ? `
+        <path d="M23 69 L39 72 L50 67 L61 72 L77 69 L74 80 L50 88 L26 80Z"
+          fill="${cream}" stroke="${ink}" stroke-width="3"/>
+        <path d="M50 72 L55 78 L50 84 L45 78 Z"
+          fill="${a.dark}" stroke="${ink}" stroke-width="2"/>
+      ` : `
+        <path d="M45 73 Q50 76 55 73" fill="none"
+          stroke="${a.dark}" stroke-width="2.5"/>
+      `}
+      ${statusProp(state, a)}
+    </g>
+  </g>`;
+}
+function text(x, y, content, size = 16, fill = cream, extra = "") {
+  return `<text x="${x}" y="${y}" font-size="${size}" fill="${fill}" ${extra}>${content}</text>`;
+}
+function buildSheet(boss) {
+  const type = boss ? "bosses" : "workers";
+  const title = boss ? "The command crew" : "The little night shift";
+  const subtitle = boss
+    ? "Three boss identities · account colors are interchangeable"
+    : "Three account colors · one shared worker species";
+  let out = `<svg xmlns="${NS}" width="1440" height="1030" viewBox="0 0 1440 1030"
+    role="img" aria-labelledby="${type}-title ${type}-description">
+    <title id="${type}-title">Agent Farm — ${title}</title>
+    <desc id="${type}-description">
+      Original floating lantern ${type} in working, thinking, needs approval,
+      failing, done, and sleeping states. Orange is Claude, green is Codex,
+      and blue is Cursor.
+    </desc>
+    <rect width="1440" height="1030" fill="#191e32"/>
+    <g font-family="DejaVu Sans,Arial,sans-serif">
+    ${text(40, 43, "AGENT FARM  /  CHARACTER STUDY", 12, "#a8b2ce", 'letter-spacing="3"')}
+    ${text(40, 88, title, 34, cream, 'font-weight="700"')}
+    ${text(40, 117, subtitle, 15, "#b5bdd4")}
+    ${text(1400, 43, boss ? "SHEET 02 / BOSSES" : "SHEET 01 / WORKERS",
+      12, "#a8b2ce", 'text-anchor="end" letter-spacing="2"')}
+    <path d="M40 140 H1400" stroke="#414860"/>
+  `;
+  const startX = 186, colW = 201, startY = 210, rowH = 216;
+  states.forEach((s, col) => {
+    const x = startX + col * colW;
+    out += text(x + 92, 178, s.label, 15, cream,
+      'text-anchor="middle" font-weight="700"');
+  });
+  accounts.forEach((a, row) => {
+    const y = startY + row * rowH;
+    out += `<rect x="40" y="${y}" width="134" height="192" rx="18" fill="#232a40"/>
+      <circle cx="61" cy="${y + 29}" r="6" fill="${a.color}"/>`;
+    out += text(77, y + 34, a.name, 16, a.light, 'font-weight="700"');
+    out += text(56, y + 65, boss ? bossNames[row] : "Lantern", 19, cream, 'font-weight="700"');
+    out += text(56, y + 89, boss ? ["Signal crown", "Satellite ring", "Crystal crest"][row]
+      : "Worker", 12, "#b5bdd4");
+    out += text(56, y + 164, boss ? "ORCHESTRATOR" : "FLOATING CREW",
+      10, "#a8b2ce", 'letter-spacing="1"');
+    states.forEach((s, col) => {
+      const x = startX + col * colW;
+      out += `<rect x="${x}" y="${y}" width="186" height="192" rx="18"
+        fill="${col % 2 ? "#242b42" : "#22283e"}"/>
+        <ellipse cx="${x + 93}" cy="${y + 89}" rx="64" ry="54"
+          fill="${a.color}" opacity=".055"/>
+        <g transform="translate(${x + 42},${y + 34})">
+          ${character(a, s.key, boss, row)}
+        </g>`;
+      out += text(x + 93, y + 162,
+        s.caption, 10, "#b5bdd4", 'text-anchor="middle"');
+    });
+  });
+  out += `<path d="M40 876 H1400" stroke="#414860"/>`;
+  out += text(40, 909, "64 PX CHECK", 11, "#a8b2ce", 'letter-spacing="2"');
+  out += text(40, 935, boss ? "Same account, different bosses" : "Six states at dashboard size",
+    13, cream);
+  if (boss) {
+    for (let i = 0; i < 3; i++) {
+      out += `<g transform="translate(${410 + i * 102}, 902) scale(.64)">
+        ${character(accounts[1], "thinking", true, i)}</g>`;
+    }
+    out += text(770, 925, "Crest + silhouette identify the boss.", 14, "#b5bdd4");
+    out += text(770, 950, "Any boss can use any of the three account colors.", 13, "#b5bdd4");
+  } else {
+    states.forEach((s, i) => {
+      out += `<g transform="translate(${410 + i * 102}, 902) scale(.64)">
+        ${character(accounts[i % 3], s.key)}</g>`;
+    });
+    out += text(1080, 925, "Body = account", 14, "#b5bdd4");
+    out += text(1080, 950, "Face + prop = status", 14, "#b5bdd4");
+  }
+  out += text(40, 1003, "POCKET LANTERNS / Original vector character system", 11,
+    "#8d98b6", 'letter-spacing="1"');
+  out += text(1400, 1003, "Orange · Claude     Green · Codex     Blue · Cursor",
+    11, "#a8b2ce", 'text-anchor="end"');
+  out += "</g></svg>";
+  document.getElementById(type).innerHTML = out;
+}
+buildSheet(false);
+buildSheet(true);
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+async function exportPNG(type) {
+  const svg = document.querySelector(`#${type} > svg`);
+  const source = new XMLSerializer().serializeToString(svg);
+  const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("Could not load the SVG for export."));
+      image.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = 2880;
+    canvas.height = 2060;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas rendering is unavailable.");
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const png = await new Promise((resolve, reject) =>
+      canvas.toBlob(b => b ? resolve(b) : reject(new Error("PNG encoding failed.")),
+        "image/png"));
+    download(png, `character-sheet-${type}.png`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+document.querySelectorAll("[data-export]").forEach(button => {
+  button.addEventListener("click", async () => {
+    const message = document.getElementById("message");
+    button.disabled = true;
+    message.textContent = "Rendering PNG…";
+    try {
+      await exportPNG(button.dataset.export);
+      message.textContent = "PNG ready. Your browser will save it to its download location.";
+    } catch (error) {
+      message.textContent = error.message +
+        " Open this HTML in a browser tab if the embedded preview blocks downloads.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
+
+const readme = `# Agent Farm — Pocket Lanterns
+
+Original floating cartoon characters for a cozy nighttime agent dashboard.
+
+## Files
+
+- character-sheets.html: both sheets, rendered as inline SVG.
+- character-sheet-workers.png: export using the workers button.
+- character-sheet-bosses.png: export using the bosses button.
+
+The HTML has no external dependencies, network requests, fonts, or raster assets.
+PNG exports are 2880 × 2060 with an opaque nighttime background.
+Move downloaded files beside the HTML if your browser saves them elsewhere.
+
+## Design
+
+Workers are small living lanterns: rounded bodies, side fins, a curled wick,
+and a warm face. Their oval shadows make them feel suspended above a floor.
+
+Bosses share a cream command collar and diamond clasp. They have larger
+bodies, cape fins, and distinct crests:
+- Beacon: upright lantern body and a three-point signal crown.
+- Orbit: wide capsule body and an inclined satellite ring.
+- Prism: angular body and a faceted crystal crest.
+
+Boss identity and account are independent. The main boss rows demonstrate
+one account per boss; the 64 px strip shows all three bosses in green.
+Any boss can be drawn using any account palette.
+
+## Account colors
+
+- Claude: orange, #F7A367
+- Codex: green, #85D5A3
+- Cursor: blue, #83BDFA
+
+The body keeps its account color in every status. None of the designs use
+provider logos, existing mascots, or game characters.
+
+## Status language
+
+- Working: focused eyes and a small terminal slate.
+- Thinking: eyes looking upward and a dotted thought bubble.
+- Needs approval: wide eyes, a raised fin, and an exclamation speech bubble.
+- Failing: pinched eyes, worried mouth, a spark, and a repair bandage.
+- Done: happy eyes, a check badge, and celebratory stars.
+- Sleeping: closed eyes, a small blanket, and floating Z marks.
+
+Face and silhouette cues keep the statuses readable without depending on
+status colors. Approval means a human decision is needed; thinking means
+the agent is still processing.
+
+## Scale and integration
+
+Each character uses an approximately 100 × 116 unit drawing area.
+Use roughly 64–80 px for the whole character, allowing a little extra room
+above and beside it for status props. Both sheets include 64 px samples.
+
+Use character(account, status, boss, bossKind) to generate a character.
+Account objects are in accounts. Status keys are working, thinking,
+approval, failing, done, and sleeping. Boss kinds are 0, 1, and 2.
+
+Wrap the returned markup in an SVG with viewBox="-8 -12 120 124".
+For several inline copies, no unique IDs or external SVG references are needed.
+
+Suggested motion: a slow 3 px vertical bob. Sleeping can bob more slowly;
+approval should remain calm. Preserve a reduced-motion option.
+Motion is a recommendation; the sheets themselves are static.
+
+## Rendering
+
+Open character-sheets.html in a modern browser and use the PNG buttons.
+If VS Code's embedded browser blocks downloads, open the same local page
+in a regular browser. The inline SVG sheets also support browser printing.
+
+These exports were not rendered or visually verified in the authoring session.
+`;
+document.getElementById("readme").addEventListener("click", () =>
+  download(new Blob([readme], { type: "text/markdown;charset=utf-8" }), "README.md"));
+</script>
+</body>
+</html>

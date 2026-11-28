@@ -1,0 +1,1393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Farm</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<!--
+  AGENT FARM — city view (design mockup, demo data)
+
+  Open with ?live to stop the demo and listen on /events (Server-Sent Events).
+  Each SSE message is one JSON event, applied through AgentFarm.apply(evt):
+
+    { "type": "agent.upsert",   "agent":   { id, name, boss, room, slot?, account, model, role, status, task, progress, tokens, tools, bubble } }
+    { "type": "agent.remove",   "id": "forge" }
+    { "type": "boss.upsert",    "boss":    { id, name, team, account, model, status, objective, project, say, plan:[{text, agent, done}], queue:[...] } }
+    { "type": "boss.remove",    "id": "boss-2" }
+    { "type": "account.update", "account": { id, label, plan, main?, meters:[{key, label, rem, resetAt, cap}], on, draw } }
+    { "type": "feed",           "kind": "dispatch|done|handoff|warn|error|info", "text": "..." }
+    { "type": "handoff",        "from": "dev-1", "to": "lab-1", "label": "PR #128", "account": "codex-1" }
+
+  room   ∈ dev-1 | dev-2 | research | lab | pods   (8 spots per work room; pods hold idle agents; slot auto-assigned)
+  status ∈ working | thinking | waiting | error | done | idle
+  Only the MAIN account is wired to HQ; backup accounts feed the main grid.
+-->
+<style>
+:root{
+  --bg:#04060d;
+  --sky-1:#04060f; --sky-2:#0a0d28; --sky-3:#1d1145; --sky-4:#3a1752;
+  --panel:rgba(12,16,34,.92);
+  --line:rgba(140,160,255,.13);
+  --line-2:rgba(140,160,255,.24);
+  --text:#e8ecff; --muted:#8b94bb; --dim:#566089;
+  --claude:#ff8a5c; --codex:#34e0a8; --cursor:#7fb0ff;
+  --boss:#ffcf5a; --dev:#4cc9ff; --lab:#ff5cc8; --res:#c3a6ff; --pod:#9f8cff;
+  --ok:#34e0a8; --warn:#ffb547; --bad:#ff4f6d; --think:#b38cff; --idle:#566089;
+  --font:"Space Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --fun:"Fredoka","Space Grotesk",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;background:radial-gradient(1200px 600px at 70% -10%,rgba(80,60,180,.18),transparent 60%),var(--bg)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.mono{font-family:var(--mono)}
+@keyframes blink{50%{opacity:.15}}
+@keyframes pop{0%{transform:translateY(4px) scale(.92)}100%{transform:none}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- top bar ---------- */
+.topbar{display:flex;align-items:center;gap:16px;padding:12px 18px;border-bottom:1px solid var(--line);background:rgba(6,8,18,.88);backdrop-filter:blur(10px);position:sticky;top:0;z-index:30;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--fun);font-weight:700;letter-spacing:.06em;font-size:17px}
+.brand small{display:block;font-family:var(--font);font-weight:500;letter-spacing:.06em;font-size:10.5px;color:var(--muted)}
+.stats{display:flex;gap:8px;flex-wrap:wrap;flex:1}
+.chip{display:flex;flex-direction:column;padding:6px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);min-width:96px}
+.chip span{font-size:10px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+.chip b{font-family:var(--mono);font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.chip.warn b{color:var(--warn)} .chip.bad b{color:var(--bad)}
+.top-right{display:flex;align-items:center;gap:10px}
+.mode{font-family:var(--mono);font-size:11px;letter-spacing:.1em;padding:5px 10px;border-radius:999px;border:1px solid rgba(255,207,90,.4);color:var(--boss);background:rgba(255,207,90,.08)}
+.mode.live{color:var(--ok);border-color:rgba(52,224,168,.45);background:rgba(52,224,168,.08)}
+.clock{font-family:var(--mono);color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.tb-btn{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:11px;border:1px solid var(--line-2);background:var(--panel);font-size:12.5px;font-weight:600;transition:border-color .2s,background .2s}
+.tb-btn:hover{border-color:var(--muted)}
+.tb-btn.on{border-color:var(--boss);background:rgba(255,207,90,.08)}
+.tb-btn svg{width:16px;height:16px}
+.bn{min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#2a1800;font-size:10.5px;font-weight:700;display:grid;place-items:center;padding:0 5px}
+.bn:empty{display:none}
+
+/* ---------- layout ---------- */
+.layout{position:relative;display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px 40px;padding:16px;align-items:start}
+.layout.side-open{grid-template-columns:330px minmax(0,1fr) 330px}
+.side{display:none}
+.side-open .side{display:flex}
+@media (max-width:1080px){
+  .layout,.layout.side-open{grid-template-columns:minmax(0,1fr)} .wires{display:none}
+  .side-open .side{position:fixed;top:0;right:0;bottom:0;width:min(360px,100vw);z-index:35;padding:16px;background:#080b1c;border-left:1px solid var(--line-2);overflow:auto;max-height:none}
+}
+
+/* ---------- power grid column ---------- */
+.gridcol{display:flex;flex-direction:column;gap:12px}
+.gc-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 2px 0}
+.sign{font-family:var(--fun);font-weight:700;letter-spacing:.14em;font-size:14px;color:var(--c,var(--warn));text-shadow:0 0 6px var(--c,var(--warn)),0 0 20px var(--c,var(--warn));white-space:nowrap}
+.gc-sum{font-family:var(--mono);font-size:10.5px;color:var(--muted);text-align:right;line-height:1.4}
+.gc-sum b{color:var(--text);font-weight:600}
+.sub-h{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;letter-spacing:.16em;font-weight:700;color:var(--muted);padding:6px 2px 0}
+.sub-h small{font-family:var(--mono);font-weight:400;letter-spacing:0;font-size:10px;color:var(--dim)}
+.small-list{display:flex;flex-direction:column;gap:8px}
+@media (max-width:1080px){.small-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}}
+
+.acct{--acc:var(--claude);--fc:var(--acc);position:relative;border-radius:16px;border:1px solid color-mix(in srgb,var(--acc) 30%,transparent);
+  background:linear-gradient(180deg,rgba(22,27,56,.96),rgba(10,13,30,.98));transition:opacity .4s,filter .4s,border-color .3s,box-shadow .3s}
+.acct.hl{border-color:var(--acc);box-shadow:0 0 30px -8px var(--acc)}
+.acct.off{opacity:.5;filter:grayscale(.85)}
+.acct.low{--fc:var(--warn)} .acct.crit{--fc:var(--bad)}
+.breaker{width:32px;height:18px;border-radius:999px;background:#1d2348;border:1px solid var(--line-2);position:relative;flex:none;transition:background .2s}
+.breaker::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--dim);transition:.2s}
+.breaker.on{background:color-mix(in srgb,var(--acc) 30%,#1d2348);border-color:var(--acc)}
+.breaker.on::after{left:16px;background:var(--acc);box-shadow:0 0 8px var(--acc)}
+
+.acct.main{padding:14px 14px 12px;border-width:1.5px;box-shadow:0 18px 50px -24px var(--acc),inset 0 1px 0 rgba(255,255,255,.06)}
+.acct.main::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(120% 60% at 20% 0%,color-mix(in srgb,var(--acc) 16%,transparent),transparent 60%)}
+.m-top{position:relative;display:flex;align-items:center;gap:8px}
+.tag{font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.14em;padding:2px 7px;border-radius:6px;color:#1a0d06;background:var(--acc)}
+.m-name{font-family:var(--fun);font-size:20px;font-weight:700;color:var(--acc)}
+.m-top .breaker{margin-left:auto}
+.m-body{position:relative;display:grid;grid-template-columns:132px 1fr;gap:14px;align-items:center;margin-top:10px}
+.rings{width:132px;height:132px;display:block}
+.rings .trk{fill:none;stroke:rgba(140,160,255,.1)}
+.rings .arc{fill:none;stroke-linecap:round;transition:stroke-dashoffset 1s ease,stroke .3s}
+.rings .a1{stroke:var(--fc);filter:drop-shadow(0 0 6px var(--fc))}
+.rings .a2{stroke:color-mix(in srgb,var(--acc) 55%,#8b94bb)}
+.rings text{font-family:var(--fun);fill:var(--text);text-anchor:middle}
+.ms-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ms span{display:block;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.ms b{font-family:var(--mono);font-size:15px;font-weight:600}
+.ms small{font-family:var(--mono);font-size:10px;color:var(--dim);margin-left:6px}
+.spark{position:relative;display:block;width:100%;height:44px;margin-top:10px}
+.eta{position:relative;margin-top:6px;font-size:11.5px;color:var(--muted)}
+.eta.bad{color:var(--warn)} .eta.good{color:var(--ok)}
+.feeds{position:relative;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line-2);font-size:11px;color:var(--muted);display:flex;justify-content:space-between}
+.feeds b{color:var(--text);font-family:var(--mono);font-weight:600}
+
+.acct.small{display:grid;grid-template-columns:54px 1fr;gap:10px;padding:10px 11px;align-items:center}
+.batt-wrap{position:relative;padding-right:5px}
+.batt{position:relative;width:48px;height:26px;border:2px solid color-mix(in srgb,var(--fc) 55%,#2a3160);border-radius:7px;background:#05070f;overflow:hidden}
+.batt-wrap::after{content:"";position:absolute;right:0;top:13px;width:4px;height:10px;margin-top:-5px;border-radius:0 2px 2px 0;background:color-mix(in srgb,var(--fc) 55%,#2a3160)}
+.bfill{position:absolute;left:0;top:0;bottom:0;width:50%;background:linear-gradient(90deg,color-mix(in srgb,var(--fc) 55%,#000),var(--fc));box-shadow:0 0 10px var(--fc);transition:width 1s ease}
+.crit .bfill{animation:blink 1.1s steps(2) infinite}
+.batt span{position:absolute;inset:0;display:grid;place-items:center;font-family:var(--mono);font-size:10px;font-weight:700;color:#fff;text-shadow:0 1px 2px #000,0 0 6px #000}
+.batt-wrap small{display:block;text-align:center;font-size:9px;color:var(--dim);margin-top:3px;letter-spacing:.06em}
+.s-info{min-width:0}
+.s-top{display:flex;align-items:center;gap:7px}
+.s-top b{font-family:var(--fun);font-weight:600;font-size:14.5px;color:var(--acc);white-space:nowrap}
+.s-top .plan{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s-top .breaker{margin-left:auto;transform:scale(.85);transform-origin:right center}
+.s-meters{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:5px}
+.sm-l{display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted)}
+.sm-l b{font-family:var(--mono);font-weight:500;color:#c5cbeb}
+.thin{height:4px;border-radius:2px;background:rgba(140,160,255,.1);margin-top:2px;overflow:hidden}
+.thin i{display:block;height:100%;border-radius:2px;background:var(--mc,var(--acc));transition:width 1s ease}
+.sm-r{font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s-foot{display:flex;justify-content:space-between;gap:6px;margin-top:5px;font-family:var(--mono);font-size:10px;color:var(--muted)}
+.s-foot b{color:var(--text);font-weight:600}
+.s-foot .warn{color:var(--warn)}
+
+/* ---------- city ---------- */
+.city{position:relative;border-radius:20px;overflow:hidden;border:1px solid var(--line);
+  background:linear-gradient(180deg,var(--sky-1) 0%,var(--sky-2) 26%,var(--sky-3) 60%,var(--sky-4) 84%,#1a0d30 100%)}
+.sky{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.stars{position:absolute;top:0;left:0;width:1px;height:1px;border-radius:50%}
+.stars.twinkle{animation:twinkle 4s ease-in-out infinite alternate}
+@keyframes twinkle{from{opacity:.25}to{opacity:1}}
+.moon{position:absolute;top:24px;right:5%;width:52px;height:52px;border-radius:50%;
+  background:radial-gradient(circle at 36% 34%,#fffbe8,#efe0b0 58%,#c9b683);box-shadow:0 0 70px 14px rgba(255,226,160,.16)}
+.cloud{position:absolute;left:0;height:16px;border-radius:999px;background:rgba(160,150,230,.08);animation:drift linear infinite}
+.cloud::before,.cloud::after{content:"";position:absolute;bottom:4px;border-radius:50%;background:inherit}
+.cloud::before{left:14%;width:34%;height:22px}.cloud::after{left:42%;width:40%;height:30px}
+@keyframes drift{from{transform:translateX(-160px)}to{transform:translateX(110vw)}}
+.far{position:absolute;left:0;bottom:0;width:100%;height:55%;pointer-events:none}
+.city-title{position:absolute;top:16px;left:20px;z-index:4}
+.city-title h1{font-size:11px;letter-spacing:.32em;color:var(--muted);font-weight:600}
+.city-title p{font-family:var(--fun);font-size:19px;font-weight:600;margin-top:2px}
+.city-in{position:relative;z-index:2;padding:96px 18px 0;container-type:inline-size}
+
+/* HQ deck with boss rooms */
+.hq{position:relative;margin:0 auto 64px;max-width:1240px;padding:12px;border-radius:20px;border:1.5px solid rgba(255,207,90,.35);
+  background:linear-gradient(180deg,rgba(40,34,80,.6),rgba(14,16,40,.85));box-shadow:0 20px 70px -30px rgba(255,207,90,.6),inset 0 1px 0 rgba(255,240,200,.12)}
+.hq-h{display:flex;align-items:center;gap:10px;padding:0 4px 10px}
+.hq-h .sign{--c:var(--boss);font-size:14px}
+.hq-h small{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.hq-h .meta{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.antenna{position:absolute;left:50%;bottom:100%;width:4px;height:52px;margin-left:-2px;background:linear-gradient(180deg,#6a5a2a,#2b2f55);pointer-events:none}
+.antenna::before{content:"";position:absolute;left:-14px;bottom:0;width:32px;height:9px;background:#20264d;border-radius:5px 5px 0 0}
+.beacon{position:absolute;top:-6px;left:-4px;width:12px;height:12px;border-radius:50%;background:var(--boss);box-shadow:0 0 12px var(--boss),0 0 30px var(--boss);animation:blink 2s ease-in-out infinite}
+.ring{position:absolute;top:0;left:2px;width:0;height:0;border-radius:50%;border:2px solid var(--boss);opacity:0;transform:translate(-50%,-50%)}
+.antenna.pulse .ring{animation:ring 1.6s ease-out}
+.antenna.pulse .ring:nth-child(3){animation-delay:.35s}
+@keyframes ring{0%{width:0;height:0;opacity:.9}100%{width:180px;height:180px;opacity:0}}
+.bosses{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+.bossroom{--team:var(--boss);position:relative;border-radius:15px;padding:10px 11px 11px;cursor:pointer;
+  border:1.5px solid color-mix(in srgb,var(--team) 50%,transparent);
+  background:radial-gradient(120% 80% at 25% 0%,color-mix(in srgb,var(--team) 16%,transparent),transparent 60%),linear-gradient(180deg,#171b40,#0e1230);transition:border-color .2s,box-shadow .2s}
+.bossroom:hover,.bossroom.hl{border-color:var(--team);box-shadow:0 0 30px -10px var(--team)}
+.br-head{display:flex;align-items:center;gap:8px}
+.br-head .sign{--c:var(--team);font-size:13px;letter-spacing:.1em}
+.br-head small{font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.br-head .tcount{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap}
+.br-body{display:grid;grid-template-columns:96px 1fr;gap:10px;margin-top:6px;align-items:start}
+.br-char .ch{width:96px;height:auto;display:block;overflow:visible}
+.ph-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;color:var(--muted)}
+.objective{font-family:var(--fun);font-size:16px;font-weight:600;margin:0 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plan{list-style:none;display:flex;flex-direction:column;gap:2px}
+.plan li{display:flex;align-items:center;gap:6px;font-size:11.5px;color:#c5cbeb;min-width:0}
+.plan li span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plan li i{flex:none;width:12px;height:12px;border-radius:4px;border:1.5px solid var(--dim);display:grid;place-items:center;font-style:normal;font-size:9px;line-height:1}
+.plan li.done{color:var(--muted)} .plan li.done span{text-decoration:line-through;text-decoration-color:rgba(139,148,187,.5)}
+.plan li.done i{border-color:var(--ok);background:var(--ok);color:#04120c}
+.plan li.active i{border-color:var(--ok);box-shadow:0 0 6px var(--ok)}
+.plan li.active i::after{content:"";width:4px;height:4px;border-radius:50%;background:var(--ok)}
+.plan li.waiting i{border-color:var(--warn);background:rgba(255,181,71,.2)}
+.plan li.error i{border-color:var(--bad);background:rgba(255,79,109,.25)}
+.br-say{margin-top:8px;font-family:var(--mono);font-size:11px;color:#1a1530;padding:5px 10px;border-radius:10px;background:color-mix(in srgb,var(--team) 70%,white);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.br-queue{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;align-items:center}
+.br-queue .ql{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:var(--muted);margin-right:2px}
+.qchip{font-size:10.5px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--team) 10%,transparent);border:1px solid color-mix(in srgb,var(--team) 30%,transparent);color:color-mix(in srgb,var(--team) 60%,white);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+
+/* work rooms */
+.rooms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:58px 18px}
+@container (min-width:1240px){.rooms{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@container (max-width:620px){.rooms{grid-template-columns:1fr}}
+.room{--racc:var(--dev);position:relative;border-radius:16px 16px 12px 12px;border:1px solid color-mix(in srgb,var(--racc) 30%,var(--line));padding:9px 9px 7px;transition:border-color .4s,box-shadow .4s;
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.018) 0 14px,transparent 14px 28px),
+    linear-gradient(180deg,#0f1330,#0a0d22)}
+.room.lit{border-color:color-mix(in srgb,var(--racc) 50%,transparent);box-shadow:0 -16px 50px -28px var(--racc);
+  background:
+    repeating-linear-gradient(90deg,rgba(255,255,255,.025) 0 14px,transparent 14px 28px),
+    radial-gradient(120% 70% at 50% 0%,color-mix(in srgb,var(--racc) 17%,transparent),transparent 70%),
+    linear-gradient(180deg,#171c42,#0e1230)}
+.room::before{content:"";position:absolute;left:-1px;top:14px;bottom:10px;width:3px;border-radius:2px;background:linear-gradient(180deg,var(--racc),transparent);opacity:.8}
+.rooftop{position:absolute;left:0;right:0;bottom:100%;height:44px;pointer-events:none}
+.rt{position:absolute;bottom:0}
+.rt-ac{width:30px;height:15px;border:1px solid var(--line-2);border-bottom:0;background:#151b3c;border-radius:5px 5px 0 0}
+.rt-ac::after{content:"";position:absolute;inset:4px 7px;border-radius:50%;border:1.5px dashed rgba(140,160,255,.4);animation:spin 3s linear infinite}
+.rt-tank{width:24px;height:30px;background:#151b3c;border:1px solid var(--line-2);border-bottom:0;border-radius:12px 12px 0 0}
+.rt-crane{width:3px;height:40px;background:#39427a;border-radius:2px}
+.rt-crane::before{content:"";position:absolute;top:0;left:-30px;width:80px;height:3px;border-radius:2px;background:#39427a}
+.rt-crane::after{content:"";position:absolute;top:-3px;left:-32px;width:6px;height:6px;border-radius:50%;background:var(--bad);box-shadow:0 0 8px var(--bad);animation:blink 1.4s steps(2) infinite}
+.rt-dome{width:80px;height:36px;border-radius:80px 80px 0 0;border:1px solid rgba(255,92,200,.45);border-bottom:0;background:radial-gradient(circle at 50% 100%,rgba(255,92,200,.38),rgba(255,92,200,.05) 70%)}
+.rt-dish{width:34px;height:34px}
+.room-h{display:flex;align-items:center;gap:7px;padding:0 2px 2px}
+.room-h .sign{--c:var(--racc);font-size:12.5px;letter-spacing:.1em;overflow:hidden;text-overflow:ellipsis}
+.room-h .occ{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap}
+.lamp{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.room.lit .lamp{background:var(--racc);box-shadow:0 0 10px var(--racc)}
+.slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 4px}
+
+.slot{--acc:var(--idle);--team:transparent;position:relative;border-radius:12px;padding:18px 2px 5px;text-align:center;cursor:pointer;transition:background .2s;min-width:0}
+.slot:hover,.slot.hl{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.slot.thl{background:color-mix(in srgb,var(--team) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--team) 50%,transparent)}
+.slot.empty{cursor:default}
+.slot.empty:hover{background:none}
+.art{position:relative;width:100%;max-width:70px;margin:0 auto;animation:wander var(--wd,9s) ease-in-out infinite alternate}
+.art .ch{display:block;width:100%;height:auto;overflow:visible}
+@keyframes wander{0%{transform:translate(0,0)}33%{transform:translate(var(--dx,4px),calc(var(--dy,3px) * -1))}66%{transform:translate(calc(var(--dx,4px) * -1),var(--dy,3px))}100%{transform:translate(calc(var(--dx,4px) * .5),0)}}
+.pad{height:9px;width:58%;margin:-6px auto 3px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--acc) 60%,transparent),transparent);animation:padpulse 3.4s ease-in-out infinite}
+@keyframes padpulse{50%{transform:scaleX(.8);opacity:.6}}
+.slot.empty .art{animation:none}
+.slot.empty .pad{background:radial-gradient(closest-side,rgba(140,160,255,.18),transparent);animation:none}
+.free{height:58px;display:grid;place-items:center;font-family:var(--mono);font-size:9.5px;color:var(--dim);letter-spacing:.1em}
+.dname{font-family:var(--fun);font-weight:600;font-size:12px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dname i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--stc,var(--idle));margin-right:4px;vertical-align:1px;box-shadow:0 0 6px var(--stc,transparent)}
+.dacc{font-family:var(--mono);font-size:8.5px;color:color-mix(in srgb,var(--acc) 80%,white);opacity:.85;letter-spacing:.04em;min-height:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dbar{height:3px;border-radius:2px;background:rgba(140,160,255,.12);margin:3px 8px 0;overflow:hidden}
+.dbar i{display:block;height:100%;width:0;background:var(--acc);border-radius:2px;transition:width .9s ease}
+.slot.empty .dbar{opacity:0}
+.crown{position:absolute;left:5px;top:3px;font-size:10px;line-height:1;color:var(--team);text-shadow:0 0 6px var(--team)}
+.slot.empty .crown{display:none}
+.say{position:absolute;left:50%;top:1px;transform:translateX(-50%);max-width:calc(100% + 8px);z-index:3;
+  font-family:var(--mono);font-size:8.5px;line-height:1.25;padding:2px 6px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:#f4f1ff;color:#24203d;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.say.pop{animation:saypop .3s ease-out}
+.say.warn{background:var(--warn);color:#2a1800;animation:wiggle 1s ease-in-out infinite}
+.say.bad{background:var(--bad);color:#fff}
+.say.ok{background:var(--ok);color:#03140d}
+.say.dim{background:#2a2f5a;color:#b9c2ff}
+.say:empty{display:none}
+@keyframes saypop{0%{transform:translateX(-50%) translateY(4px) scale(.85)}100%{transform:translateX(-50%)}}
+@keyframes wiggle{0%,100%{transform:translateX(-50%) rotate(0)}25%{transform:translateX(-50%) rotate(-3deg)}75%{transform:translateX(-50%) rotate(3deg)}}
+.s-working{--stc:var(--ok)} .s-thinking{--stc:var(--think)} .s-waiting{--stc:var(--warn)} .s-error{--stc:var(--bad)} .s-done{--stc:var(--ok)} .s-idle{--stc:var(--idle)} .s-pods{--stc:var(--pod)} .s-free{--stc:var(--muted)}
+.slot.enter .art,.pod.enter .pod-art{animation:arrive .6s ease-out}
+@keyframes arrive{0%{transform:translateY(-14px) scale(.6);opacity:0}100%{transform:none;opacity:1}}
+
+/* sleep pods */
+.podroom{position:relative;margin-top:60px;border-radius:18px;padding:11px 12px 12px;border:1px solid rgba(159,140,255,.35);
+  background:radial-gradient(80% 120% at 50% 0%,rgba(159,140,255,.12),transparent 70%),linear-gradient(180deg,#130f33,#0b0a22)}
+.podroom .room-h .sign{--c:var(--pod)}
+.podroom .hint{font-size:11px;color:var(--muted);margin-left:6px}
+.pods{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:10px;margin-top:6px}
+.pod{position:relative;height:128px;border-radius:42px 42px 14px 14px;border:1.5px solid rgba(159,140,255,.4);
+  background:linear-gradient(180deg,rgba(159,140,255,.16),rgba(26,20,64,.92) 70%);overflow:hidden;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;padding-top:10px;transition:border-color .2s,box-shadow .2s}
+.pod::before{content:"";position:absolute;left:10px;top:12px;width:7px;height:56%;border-radius:4px;background:#fff;opacity:.08}
+.pod::after{content:"";position:absolute;left:12px;right:12px;bottom:8px;height:3px;border-radius:2px;background:linear-gradient(90deg,transparent,var(--pod),transparent);background-size:200% 100%;animation:charge 2.4s linear infinite;opacity:.8}
+@keyframes charge{from{background-position:200% 0}to{background-position:0 0}}
+.pod:hover,.pod.hl{border-color:var(--pod);box-shadow:0 0 22px -6px var(--pod)}
+.pod.thl{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--team) 60%,transparent)}
+.pod-art{width:58px}
+.pod-art .ch{width:100%;height:auto;display:block;overflow:visible}
+.pod .dname{font-size:11.5px;margin-top:4px;max-width:90%}
+.pod .dacc{max-width:90%}
+.pod.empty{cursor:default;opacity:.5}
+.pod.empty::after{animation:none;opacity:.2}
+.pod.empty .pod-art{height:62px}
+.pod .crown{left:50%;transform:translateX(-50%);top:3px}
+
+.ground{position:relative;height:30px;margin:22px -18px 0;background:linear-gradient(180deg,#191e3c,#0e1228);border-top:3px solid #2b3264}
+.ground::after{content:"";position:absolute;top:13px;left:0;right:0;height:2px;background:repeating-linear-gradient(90deg,rgba(255,240,200,.25) 0 22px,transparent 22px 46px)}
+
+.packet{position:absolute;left:0;top:0;z-index:8;height:18px;padding:0 9px 0 7px;border-radius:9px;display:flex;align-items:center;gap:5px;pointer-events:none;
+  font-family:var(--fun);font-size:10px;font-weight:600;letter-spacing:.04em;white-space:nowrap;color:#05070f;background:var(--acc);box-shadow:0 0 16px var(--acc)}
+.packet::before{content:"";width:5px;height:5px;border-radius:50%;background:#fff;box-shadow:0 0 8px #fff}
+
+/* character animation (svg) */
+.ch .flt{animation:float 3.4s ease-in-out infinite}
+.ch.s-idle .flt{animation-duration:5.5s!important}
+.ch .eyes{transform-box:fill-box;transform-origin:center;animation:eyeblink 4.5s infinite}
+.ch .code{animation:rise 1.6s ease-out infinite}
+.ch .thought{animation:bob 2.2s ease-in-out infinite}
+.ch .alert{transform-box:fill-box;transform-origin:center;animation:jump .8s ease-in-out infinite}
+.ch .sweat{animation:sweat 1.4s ease-in infinite}
+.ch .spk{transform-box:fill-box;transform-origin:center;animation:twirl 1.6s ease-in-out infinite}
+.ch .spk.s2{animation-delay:.6s}
+.ch .zz{animation:zz 2.4s ease-in-out infinite}.ch .z2{animation-delay:.8s}
+.ch .mote{animation:bob 2.6s ease-in-out infinite}.ch .m2{animation-delay:1.1s}
+.ch .ant{animation:blink 1.6s ease-in-out infinite}
+.ch .jet{transform-box:fill-box;transform-origin:50% 0;animation:jet .25s ease-in-out infinite alternate}
+.ch .flick{transform-box:fill-box;transform-origin:50% 100%;animation:flick .5s ease-in-out infinite alternate}
+.ch.s-error .body{animation:shake .4s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-3.5px)}}
+@keyframes bob{50%{transform:translateY(-2px)}}
+@keyframes eyeblink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+@keyframes rise{0%{opacity:0;transform:translateY(3px)}30%{opacity:1}100%{opacity:0;transform:translateY(-6px)}}
+@keyframes jump{50%{transform:translateY(-3px) scale(1.08)}}
+@keyframes sweat{0%{opacity:0;transform:translateY(-2px)}30%{opacity:1}100%{opacity:0;transform:translateY(6px)}}
+@keyframes twirl{0%,100%{transform:scale(.6) rotate(0)}50%{transform:scale(1.1) rotate(45deg)}}
+@keyframes zz{0%{opacity:0;transform:translate(0,4px)}40%{opacity:1}100%{opacity:0;transform:translate(5px,-8px)}}
+@keyframes jet{to{transform:scaleY(1.35)}}
+@keyframes flick{to{transform:scaleY(1.04) skewX(2deg)}}
+@keyframes shake{25%{transform:translateX(-1px)}75%{transform:translateX(1px)}}
+
+/* ---------- power line ---------- */
+.wires{position:absolute;left:0;top:0;z-index:5;pointer-events:none;overflow:visible}
+.wire-base{fill:none;stroke-width:3;opacity:.3}
+.wire-flow{fill:none;stroke-width:3;stroke-dasharray:3 13;stroke-linecap:round;opacity:.95;animation:flow 1.1s linear infinite;filter:drop-shadow(0 0 4px currentColor)}
+.wires.hl .wire-flow{stroke-width:4}
+.port{stroke:#05070f;stroke-width:2}
+@keyframes flow{to{stroke-dashoffset:-32}}
+
+/* ---------- right sidebar ---------- */
+.side{flex-direction:column;gap:14px;position:sticky;top:76px;max-height:calc(100vh - 92px)}
+.panel{border:1px solid var(--line);border-radius:16px;background:var(--panel);padding:14px}
+.panel-h{display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:.2em;font-weight:700;color:var(--muted);margin-bottom:10px}
+.panel-h small{font-family:var(--mono);letter-spacing:0;font-weight:400}
+.side-close{width:26px;height:26px;border-radius:8px;border:1px solid var(--line-2);color:var(--muted);font-size:13px}
+.status-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sg{padding:7px 9px;border-radius:10px;background:rgba(140,160,255,.05);border:1px solid var(--line)}
+.sg b{display:block;font-family:var(--fun);font-size:20px;color:var(--stc,var(--text))}
+.sg span{font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.teams{display:flex;flex-direction:column;gap:5px;margin-top:10px}
+.team-row{display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 8px;border-radius:9px;background:rgba(140,160,255,.04);cursor:pointer}
+.team-row:hover{background:rgba(140,160,255,.09)}
+.team-row i{font-style:normal;color:var(--team)}
+.team-row span{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.needs{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.needs-h{font-size:10.5px;letter-spacing:.16em;color:var(--warn);font-weight:700}
+.need{padding:9px 10px;border-radius:12px;border:1px solid rgba(255,181,71,.4);background:rgba(255,181,71,.07)}
+.need p{font-size:12px} .need code{display:block;font-family:var(--mono);font-size:11px;color:var(--warn);margin:4px 0 7px;word-break:break-all}
+.btns{display:flex;gap:6px;flex-wrap:wrap}
+.btn{font-size:11.5px;font-weight:600;padding:5px 11px;border-radius:8px;border:1px solid var(--line-2);background:rgba(140,160,255,.07)}
+.btn:hover{border-color:var(--muted)}
+.btn.ok{border-color:rgba(52,224,168,.5);color:var(--ok);background:rgba(52,224,168,.08)}
+.btn.no{border-color:rgba(255,79,109,.45);color:var(--bad);background:rgba(255,79,109,.06)}
+.all-clear{font-size:12px;color:var(--muted);padding:8px 0 0}
+.feed-panel{display:flex;flex-direction:column;min-height:0;flex:1}
+.feed{list-style:none;overflow:auto;min-height:200px;flex:1;display:flex;flex-direction:column;gap:2px;margin-right:-6px;padding-right:6px}
+.feed li{display:grid;grid-template-columns:52px 1fr;gap:8px;padding:5px 4px 5px 8px;font-size:12px;line-height:1.4;animation:pop .35s ease-out;border-left:2px solid color-mix(in srgb,var(--fc,var(--line)) 60%,transparent)}
+.feed time{font-family:var(--mono);font-size:10px;color:var(--dim);padding-top:2px}
+.feed li p{color:#c5cbeb} .feed li p b{color:var(--fc,var(--text));font-weight:600}
+.feed .k-dispatch{--fc:var(--boss)} .feed .k-done{--fc:var(--ok)} .feed .k-handoff{--fc:var(--dev)}
+.feed .k-warn{--fc:var(--warn)} .feed .k-error{--fc:var(--bad)} .feed .k-info{--fc:var(--text)} .feed .k-pods{--fc:var(--pod)}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 8px var(--bad);animation:blink 1.4s ease-in-out infinite}
+
+/* ---------- drawer ---------- */
+.scrim{position:fixed;inset:0;background:rgba(2,3,8,.5);opacity:0;pointer-events:none;transition:opacity .25s;z-index:40}
+.scrim.open{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(420px,100vw);z-index:41;background:#0b0e22;border-left:1px solid var(--line-2);
+  transform:translateX(102%);transition:transform .3s cubic-bezier(.2,.8,.2,1);overflow:auto;padding:18px;box-shadow:-30px 0 60px rgba(0,0,0,.5)}
+.drawer.open{transform:none}
+.d-head{display:flex;gap:12px;align-items:center}
+.d-av{width:84px;flex:none;border-radius:18px;background:color-mix(in srgb,var(--acc) 14%,#141a3a);border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);padding:6px}
+.d-av .ch{width:100%;height:auto;display:block;overflow:visible}
+.d-head h2{font-family:var(--fun);font-size:22px;font-weight:600} .d-head p{font-size:11.5px;color:var(--muted);font-family:var(--mono);margin-top:2px}
+.d-close{margin-left:auto;align-self:flex-start;width:30px;height:30px;border-radius:9px;border:1px solid var(--line-2);font-size:16px;color:var(--muted)}
+.d-sec{margin-top:16px}
+.d-sec h3{font-size:10.5px;letter-spacing:.18em;color:var(--muted);margin-bottom:7px}
+.d-task{font-size:14.5px;line-height:1.45}
+.d-bar{height:6px;border-radius:3px;background:rgba(140,160,255,.12);margin-top:10px;overflow:hidden}
+.d-bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.d-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.d-stats div{padding:8px;border-radius:10px;background:rgba(140,160,255,.05);border:1px solid var(--line)}
+.d-stats b{display:block;font-family:var(--mono);font-size:14px}
+.d-stats span{font-size:9.5px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase}
+.d-log{list-style:none;font-family:var(--mono);font-size:11.5px}
+.d-log li{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid rgba(140,160,255,.06)}
+.d-log time{color:var(--dim);flex:none}
+.d-team{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px}
+.d-team button{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:9px;border:1px solid var(--line);background:rgba(140,160,255,.04);font-size:12px;text-align:left}
+.d-team button i{width:7px;height:7px;border-radius:50%;background:var(--stc);flex:none}
+.files{display:flex;flex-wrap:wrap;gap:5px}
+.files span{font-family:var(--mono);font-size:10.5px;padding:3px 7px;border-radius:6px;background:rgba(140,160,255,.07);border:1px solid var(--line)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:3px 10px;border-radius:999px;color:var(--stc);border:1px solid color-mix(in srgb,var(--stc) 45%,transparent);background:color-mix(in srgb,var(--stc) 10%,transparent)}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--stc)}
+
+/* ---------- character picker ---------- */
+.modal{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:rgba(2,3,8,.7);backdrop-filter:blur(4px);padding:20px}
+.modal.open{display:grid}
+.modal-card{width:min(1080px,100%);max-height:calc(100vh - 40px);overflow:auto;border-radius:20px;border:1px solid var(--line-2);background:#0b0e22;padding:20px}
+.modal-h{display:flex;gap:14px;align-items:flex-start;margin-bottom:14px}
+.modal-h h2{font-family:var(--fun);font-size:22px}
+.modal-h p{font-size:12.5px;color:var(--muted);margin-top:3px;max-width:640px}
+.modal-h .d-close{margin-left:auto}
+.sp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(186px,1fr));gap:10px}
+.sp-card{position:relative;text-align:left;border-radius:16px;border:1.5px solid var(--line-2);background:linear-gradient(180deg,#161b40,#0e1230);padding:10px 12px 12px;transition:border-color .2s,transform .2s}
+.sp-card:hover{border-color:var(--muted);transform:translateY(-2px)}
+.sp-card.sel{border-color:var(--boss);box-shadow:0 0 26px -10px var(--boss)}
+.sp-num{position:absolute;top:8px;left:10px;font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+.sp-card.sel .sp-num::after{content:" · selected";color:var(--boss)}
+.sp-prev{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin:14px 0 6px}
+.sp-prev .ch{width:100%;height:auto;display:block;overflow:visible}
+.sp-card b{font-family:var(--fun);font-size:16px;font-weight:600}
+.sp-card small{display:block;font-size:11px;color:var(--muted);margin-top:1px}
+.sp-legend{display:flex;gap:14px;font-size:11px;color:var(--muted);margin-top:12px}
+
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,30px);opacity:0;z-index:60;padding:9px 14px;border-radius:12px;background:#161b3c;border:1px solid var(--line-2);font-size:12.5px;transition:.25s;pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg width="32" height="32" viewBox="0 0 30 30" aria-hidden="true">
+      <rect x="2" y="12" width="7" height="16" rx="2" fill="#4cc9ff" opacity=".9"/>
+      <rect x="11" y="4" width="8" height="24" rx="2" fill="#ffcf5a"/>
+      <rect x="21" y="9" width="7" height="19" rx="2" fill="#ff5cc8" opacity=".9"/>
+      <path d="M16 8l-3 6h3l-2 6 5-8h-3l2-4z" fill="#05070f"/>
+    </svg>
+    <div>Agent Farm<small>multi-agent city · v0.3 mockup</small></div>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="top-right">
+    <span class="mode" id="mode">DEMO</span>
+    <span class="clock" id="clock"></span>
+    <button class="tb-btn" id="pick-btn" title="Choose agent characters">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8.5" r="5.5"/><circle cx="6" cy="8" r=".8" fill="currentColor"/><circle cx="10" cy="8" r=".8" fill="currentColor"/><path d="M6.3 10.6q1.7 1.3 3.4 0" stroke-linecap="round"/></svg>Characters</button>
+    <button class="tb-btn" id="side-btn" title="Fleet & City Radio">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>Activity<span class="bn" id="side-n"></span></button>
+  </div>
+</header>
+
+<main class="layout" id="layout">
+  <aside class="gridcol" aria-label="Power grid">
+    <div class="gc-head"><span class="sign">⚡ POWER GRID</span><span class="gc-sum" id="grid-sum"></span></div>
+    <div id="main-accounts" class="small-list"></div>
+    <div class="sub-h"><span>BACKUP CELLS</span><small>↑ feed the main grid</small></div>
+    <div id="small-accounts" class="small-list"></div>
+  </aside>
+
+  <section class="city" id="city" aria-label="Agent city">
+    <div class="sky">
+      <div class="stars" id="stars"></div><div class="stars twinkle" id="stars2"></div><div class="moon"></div>
+      <div class="cloud" style="top:52px;width:120px;animation-duration:140s;animation-delay:-40s"></div>
+      <div class="cloud" style="top:90px;width:90px;animation-duration:190s;animation-delay:-120s"></div>
+    </div>
+    <svg class="far" id="far" viewBox="0 0 1600 320" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
+    <div class="city-title"><h1>AGENT CITY</h1><p id="city-sub"></p></div>
+    <div class="city-in">
+      <div class="hq" id="hq">
+        <div class="antenna" id="antenna"><span class="beacon"></span><span class="ring"></span><span class="ring"></span></div>
+        <div class="hq-h"><span class="sign">♛ HQ · BOSS ROOMS</span><small>main threads</small><span class="meta" id="hq-meta"></span></div>
+        <div class="bosses" id="bosses"></div>
+      </div>
+      <div class="rooms" id="rooms"></div>
+      <div class="podroom" id="room-pods">
+        <div class="room-h"><span class="sign">☾ SLEEP PODS</span><span class="hint">idle agents recharge here until a boss calls them</span><span class="occ" id="occ-pods"></span></div>
+        <div class="pods" id="pods"></div>
+      </div>
+      <div class="ground"></div>
+    </div>
+  </section>
+
+  <aside class="side" id="side" aria-label="Activity">
+    <div class="panel">
+      <div class="panel-h"><span>FLEET</span><span style="display:flex;gap:8px;align-items:center"><small id="fleet-total"></small><button class="side-close" id="side-close" aria-label="Close sidebar">✕</button></span></div>
+      <div class="status-grid" id="status-grid"></div>
+      <div class="teams" id="teams"></div>
+      <div class="needs" id="needs"></div>
+    </div>
+    <div class="panel feed-panel">
+      <div class="panel-h"><span>CITY RADIO</span><i class="live-dot"></i></div>
+      <ul class="feed" id="feed"></ul>
+    </div>
+  </aside>
+
+  <svg class="wires" id="wires" aria-hidden="true"></svg>
+</main>
+
+<div class="modal" id="picker" role="dialog" aria-label="Choose characters">
+  <div class="modal-card">
+    <div class="modal-h">
+      <div><h2>Pick your agents</h2><p>Ten face-only characters that float around the rooms and nap in the pods. Their color always shows which account powers them. Each card shows working · thinking · sleeping. Your pick is saved in this browser.</p></div>
+      <button class="d-close" id="picker-close" aria-label="Close">✕</button>
+    </div>
+    <div class="sp-grid" id="sp-grid"></div>
+    <div class="sp-legend"><span style="color:var(--claude)">● Claude</span><span style="color:var(--codex)">● Codex</span><span style="color:var(--cursor)">● Cursor</span><span style="color:#b48cff">● Boss (crowned)</span></div>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-label="Agent details"></aside>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+"use strict";
+/* ============ helpers ============ */
+const $ = (s, r = document) => r.querySelector(s);
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const now = () => Date.now();
+const SEC = 1e3, MIN = 60 * SEC, HR = 60 * MIN, DAY = 24 * HR;
+const TICK = 1200, SLOTS = 8;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
+const fmtDur = ms => { ms = Math.max(0, ms); const d = Math.floor(ms / DAY), h = Math.floor(ms % DAY / HR), m = Math.floor(ms % HR / MIN), s = Math.floor(ms % MIN / SEC);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`; };
+const hhmmss = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const PCOLOR = { claude: "var(--claude)", codex: "var(--codex)", cursor: "var(--cursor)" };
+const PHEX = { claude: "#ff8a5c", codex: "#34e0a8", cursor: "#7fb0ff" };
+const STATUS_LABEL = { working: "Working", thinking: "Thinking", waiting: "Needs you", error: "Failing", done: "Done", idle: "Asleep" };
+const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
+const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+function shade(hex, t) {
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = n >> 8 & 255, b = n & 255;
+  const f = t < 0 ? 0 : 255, p = Math.abs(t);
+  r = Math.round(r + (f - r) * p); g = Math.round(g + (f - g) * p); b = Math.round(b + (f - b) * p);
+  return "#" + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+}
+
+/* ============ characters: 10 original face-only species ============ */
+const INK = "#1d1a2e";
+const SPECIES = {
+  blob:  { name: "Blob", desc: "Squishy jelly drop", top: 10, face: [40, 46, 1],
+    draw: (c, d) => `<path d="M40 14 C54 14 65 31 65 47 C65 61 55 68 40 68 C25 68 15 61 15 47 C15 31 26 14 40 14Z" fill="${c}"/><path d="M37 15 C37 9 41 6 44 8 C42 10 42 12 42 15Z" fill="${c}"/><path d="M18 54 C22 64 32 67 40 67 C50 67 60 63 63 54 C58 62 50 64 40 64 C30 64 22 61 18 54Z" fill="${d}" opacity=".5"/><ellipse cx="28" cy="30" rx="4.5" ry="7.5" fill="#fff" opacity=".35" transform="rotate(28 28 30)"/>` },
+  wisp:  { name: "Wisp", desc: "Little spirit with a curly tail", top: 14, face: [40, 37, 1],
+    draw: (c, d, l) => `<path d="M40 16 C52 16 60 26 60 37 C60 49 53 55 47 59 C43 62 44 67 51 70 C40 73 30 69 27 61 C21 56 20 47 20 37 C20 26 28 16 40 16Z" fill="${c}"/><path d="M47 59 C43 62 44 67 51 70 C44 70 39 66 40 61Z" fill="${d}" opacity=".45"/><ellipse cx="30" cy="27" rx="4" ry="6.5" fill="#fff" opacity=".35" transform="rotate(30 30 27)"/><circle class="mote" cx="13" cy="50" r="1.7" fill="${l}"/><circle class="mote m2" cx="66" cy="60" r="1.3" fill="${l}"/>` },
+  bot:   { name: "Bot", desc: "Hover-bot with a screen face", top: 16, face: [40, 38, .95], screen: true,
+    draw: (c, d, l, boss) => `${boss ? "" : `<path d="M40 18 V11" stroke="${d}" stroke-width="2"/><circle class="ant" cx="40" cy="9" r="3" fill="${l}"/>`}<rect x="11" y="30" width="6" height="14" rx="2.5" fill="${d}"/><rect x="63" y="30" width="6" height="14" rx="2.5" fill="${d}"/><rect x="15" y="18" width="50" height="42" rx="11" fill="${c}"/><rect x="21" y="24" width="38" height="28" rx="7" fill="#12162e"/><rect x="24" y="26.5" width="10" height="3" rx="1.5" fill="#fff" opacity=".14"/><path d="M34 60 h12 l-2 4 h-8z" fill="${d}"/><ellipse class="jet" cx="40" cy="67" rx="3" ry="4" fill="#ffcf5a"/>` },
+  orb:   { name: "Orb", desc: "Tiny planet with a ring", top: 17, face: [40, 37, .95],
+    draw: (c, d, l) => `<ellipse cx="40" cy="41" rx="31" ry="8" transform="rotate(-14 40 41)" fill="none" stroke="${l}" stroke-width="3" opacity=".4"/><circle cx="40" cy="40" r="21" fill="${c}"/><path d="M22 48 A21 21 0 0 0 58 48 A24 18 0 0 1 22 48Z" fill="${d}" opacity=".35"/><ellipse cx="32" cy="30" rx="5" ry="7" fill="#fff" opacity=".3" transform="rotate(35 32 30)"/><path d="M9.9 48.5 A31 8 -14 0 0 70.1 33.5" fill="none" stroke="${l}" stroke-width="3" stroke-linecap="round"/>` },
+  kitty: { name: "Kitty", desc: "Round cat head, whiskers included", top: 12, face: [40, 42, 1],
+    draw: (c, d) => `<path d="M17 34 L19 11 L36 24 Z" fill="${c}" stroke="${c}" stroke-width="3" stroke-linejoin="round"/><path d="M63 34 L61 11 L44 24 Z" fill="${c}" stroke="${c}" stroke-width="3" stroke-linejoin="round"/><path d="M21 28 L22 16 L31 23Z" fill="#ff9fb5" opacity=".7"/><path d="M59 28 L58 16 L49 23Z" fill="#ff9fb5" opacity=".7"/><ellipse cx="40" cy="43" rx="25" ry="22" fill="${c}"/><ellipse cx="30" cy="32" rx="4" ry="6" fill="#fff" opacity=".3" transform="rotate(35 30 32)"/><g stroke="${d}" stroke-width="1.1" stroke-linecap="round" opacity=".8"><path d="M21 47 L10 45 M21 50 L10 52 M59 47 L70 45 M59 50 L70 52"/></g><path d="M38.6 45.4 h2.8 l-1.4 1.5z" fill="#ff7a93"/>` },
+  puff:  { name: "Puff", desc: "Soft little cloud", top: 18, face: [40, 44, 1],
+    draw: (c, d) => `<g fill="${c}"><circle cx="25" cy="47" r="12"/><circle cx="55" cy="47" r="12"/><circle cx="40" cy="36" r="16"/><circle cx="29" cy="35" r="10"/><circle cx="52" cy="36" r="10"/><rect x="25" y="42" width="30" height="17" rx="8"/></g><path d="M16 52 C18 58 23 60 28 59 L52 59 C57 60 62 58 64 52 C60 56 56 56 52 55 L28 55 C24 56 20 56 16 52Z" fill="${d}" opacity=".35"/><ellipse cx="32" cy="27" rx="5" ry="3.6" fill="#fff" opacity=".35"/>` },
+  spark: { name: "Spark", desc: "Four-point twinkle", top: 9, face: [40, 40, .9],
+    draw: (c, d, l) => `<path d="M40 11 Q45 33 69 40 Q45 47 40 69 Q35 47 11 40 Q35 33 40 11Z" fill="${c}" stroke="${c}" stroke-width="7" stroke-linejoin="round"/><path d="M41 18 Q44 32 55 36" fill="none" stroke="#fff" stroke-width="2" opacity=".35" stroke-linecap="round"/><circle class="mote" cx="14" cy="17" r="1.7" fill="${l}"/><circle class="mote m2" cx="66" cy="65" r="1.4" fill="${l}"/>` },
+  shroom:{ name: "Shroom", desc: "Spotty mushroom cap", top: 11, face: [40, 54, .9],
+    draw: c => `<path d="M22 42 C22 60 30 67 40 67 C50 67 58 60 58 42 Z" fill="#fff1dc"/><path d="M11 41 C11 21 25 12 40 12 C55 12 69 21 69 41 C69 46 64 47 59 45 C50 42 30 42 21 45 C16 47 11 46 11 41Z" fill="${c}"/><g fill="#fff" opacity=".85"><circle cx="27" cy="25" r="4.5"/><circle cx="45" cy="19" r="5"/><circle cx="58" cy="32" r="3.5"/><circle cx="19" cy="36" r="2.6"/><circle cx="40" cy="33" r="2.6"/></g>` },
+  cube:  { name: "Cube", desc: "Chunky voxel block", top: 12, face: [37, 42, 1], pixel: true,
+    draw: (c, d, l) => `<path d="M17 23 L28 12 L68 12 L57 23Z" fill="${l}"/><path d="M57 23 L68 12 L68 52 L57 63Z" fill="${d}"/><rect x="17" y="23" width="40" height="40" rx="2" fill="${c}"/><rect x="20" y="26" width="7" height="3" fill="#fff" opacity=".35"/>` },
+  flame: { name: "Flame", desc: "Friendly little fire", top: 8, face: [40, 50, .9],
+    draw: (c, d, l) => `<path class="flick" d="M40 8 C47 20 61 27 61 46 C61 60 51 68 40 68 C29 68 19 60 19 46 C19 36 25 29 30 23 C31 31 34 34 37 34 C35 24 37 16 40 8Z" fill="${c}"/><path d="M40 30 C44 38 53 42 53 52 C53 61 47 65 40 65 C33 65 27 61 27 52 C27 46 31 42 34 38 C36 42 38 42 40 30Z" fill="${l}" opacity=".55"/>` },
+};
+const SPECIES_IDS = Object.keys(SPECIES);
+let charMode = store.get("af-char", "mix");
+if (charMode !== "mix" && !SPECIES[charMode]) charMode = "mix";
+const speciesFor = (id, boss) => charMode !== "mix" ? charMode : boss ? "orb" : SPECIES_IDS[hash(id) % SPECIES_IDS.length];
+
+function face(st, cx, cy, k, ink, sp) {
+  const px = sp.pixel, scr = sp.screen;
+  const S = `stroke="${ink}" stroke-width="1.6" fill="none" stroke-linecap="${px ? "square" : "round"}" stroke-linejoin="round"`;
+  const EYES = {
+    working:  px ? `<rect x="-7" y="-2.5" width="4" height="5"/><rect x="3" y="-2.5" width="4" height="5"/>` : `<ellipse cx="-5" cy="0" rx="1.9" ry="2.5"/><ellipse cx="5" cy="0" rx="1.9" ry="2.5"/>`,
+    thinking: px ? `<rect x="-5" y="-4.5" width="4" height="5"/><rect x="5" y="-4.5" width="4" height="5"/>` : `<ellipse cx="-3.5" cy="-1.7" rx="1.9" ry="2.5"/><ellipse cx="6.5" cy="-1.7" rx="1.9" ry="2.5"/>`,
+    waiting:  px ? `<rect x="-8" y="-3.5" width="5.5" height="6"/><rect x="2.5" y="-3.5" width="5.5" height="6"/>` : `<ellipse cx="-5" cy="0" rx="2.3" ry="3"/><ellipse cx="5" cy="0" rx="2.3" ry="3"/>`,
+  };
+  let f = "";
+  if (EYES[st]) {
+    f += `<g class="eyes" fill="${ink}">${EYES[st]}</g>`;
+    if (!px && !scr && st !== "thinking") f += `<circle cx="-4.3" cy="-1" r=".75" fill="#fff"/><circle cx="5.7" cy="-1" r=".75" fill="#fff"/>`;
+  }
+  if (st === "error") f += `<path d="M-7.5 -2.5 l3.5 2.5 l-3.5 2.5 M7.5 -2.5 l-3.5 2.5 l3.5 2.5" ${S}/>`;
+  if (st === "done") f += `<path d="M-7.5 1 q2.5 -3.2 5 0 M2.5 1 q2.5 -3.2 5 0" ${S}/>`;
+  if (st === "idle") f += `<path d="M-7 .5 q2 1.4 4 0 M3 .5 q2 1.4 4 0" ${S}/>`;
+  f += {
+    working: `<path d="M-2.5 5 q2.5 2 5 0" ${S}/>`,
+    thinking: `<path d="M-1 6 h4" ${S}/>`,
+    waiting: `<circle cx="0" cy="6.5" r="1.8" fill="${ink}"/>`,
+    error: `<path d="M-3.6 6.5 q1.2 -1.3 2.4 0 q1.2 1.3 2.4 0 q1.2 -1.3 2.4 0" ${S} stroke-width="1.3"/>`,
+    done: `<path d="M-4 4 q4 5.5 8 0z" fill="${ink}"/>`,
+    idle: `<ellipse cx="0" cy="6" rx="1.3" ry="1" fill="${ink}"/>`,
+  }[st] || "";
+  if (!scr) f += `<circle cx="-9.5" cy="4.6" r="2.5" fill="#ff7a93" opacity=".5"/><circle cx="9.5" cy="4.6" r="2.5" fill="#ff7a93" opacity=".5"/>`;
+  return `<g transform="translate(${cx} ${cy}) scale(${k})">${f}</g>`;
+}
+function extras(st, top, l) {
+  const y = top;
+  switch (st) {
+    case "working": return `<text class="code" x="58" y="${y + 6}" font-size="8" font-weight="700" fill="${l}" font-family="JetBrains Mono,monospace">&lt;/&gt;</text>`;
+    case "thinking": return `<g class="thought"><circle cx="57" cy="${y + 12}" r="1.5" fill="#f4f1ff"/><circle cx="60.5" cy="${y + 8}" r="2.2" fill="#f4f1ff"/><ellipse cx="68" cy="${y + 1}" rx="8.5" ry="6" fill="#f4f1ff"/><circle cx="64.6" cy="${y + 1.5}" r="1.1" fill="#7a68c8"/><circle cx="68" cy="${y + 1.5}" r="1.1" fill="#7a68c8"/><circle cx="71.4" cy="${y + 1.5}" r="1.1" fill="#7a68c8"/></g>`;
+    case "waiting": return `<g class="alert"><circle cx="65" cy="${y + 2}" r="6.5" fill="#ffb547"/><text x="65" y="${y + 5.6}" text-anchor="middle" font-size="10" font-weight="800" fill="#2a1800" font-family="Fredoka,sans-serif">!</text></g>`;
+    case "error": return `<circle cx="66" cy="${y + 1}" r="5.5" fill="#ff4f6d"/><path d="M63.8 ${y - 1.2} l4.4 4.4 M68.2 ${y - 1.2} l-4.4 4.4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><path class="sweat" d="M14 ${y + 8} q3 5 0 7 q-3 -2 0 -7z" fill="#8fd6ff"/>`;
+    case "done": return `<path class="spk" d="M65 ${y - 4} l1.6 3.8 l3.8 1.6 l-3.8 1.6 l-1.6 3.8 l-1.6 -3.8 l-3.8 -1.6 l3.8 -1.6z" fill="#ffcf5a"/><path class="spk s2" d="M13 ${y + 6} l1.1 2.6 l2.6 1.1 l-2.6 1.1 l-1.1 2.6 l-1.1 -2.6 l-2.6 -1.1 l2.6 -1.1z" fill="#ffe9a8"/>`;
+    case "idle": return `<text class="zz" x="58" y="${y + 6}" font-size="10" font-weight="700" fill="#c9c2ff" font-family="Fredoka,sans-serif">z</text><text class="zz z2" x="65" y="${y - 1}" font-size="7.5" font-weight="700" fill="#c9c2ff" font-family="Fredoka,sans-serif">z</text>`;
+  }
+  return "";
+}
+function charSVG(id, st, opt = {}) {
+  const key = opt.species || speciesFor(id, opt.boss);
+  const sp = SPECIES[key];
+  const h = hash(id);
+  const base = opt.color || "#ff8a5c";
+  const c = opt.boss ? base : shade(base, ((h >>> 16) % 26 - 9) / 100), d = shade(c, -.38), l = shade(c, .5);
+  const [fx, fy, fk] = sp.face;
+  const ink = sp.screen ? l : INK;
+  const dur = (3 + (h % 20) / 10).toFixed(2), del = -((h >>> 5) % 30) / 10;
+  let s = `<g class="flt" style="animation-duration:${dur}s;animation-delay:${del}s"><g class="body">${sp.draw(c, d, l, opt.boss)}${face(st, fx, fy, fk, ink, sp)}</g>`;
+  if (opt.boss) s += `<path d="M31 ${sp.top + 2} L33 ${sp.top - 7} L36.8 ${sp.top - 2.5} L40 ${sp.top - 10} L43.2 ${sp.top - 2.5} L47 ${sp.top - 7} L49 ${sp.top + 2}Z" fill="#ffcf5a" stroke="#b9862a" stroke-width=".9" stroke-linejoin="round"/><circle cx="40" cy="${sp.top - 3}" r="1.4" fill="#ff5c8a"/>`;
+  s += extras(st, sp.top, l) + `</g>`;
+  return `<svg viewBox="0 0 80 80" class="ch s-${st}" aria-hidden="true">${s}</svg>`;
+}
+
+/* ============ rooms ============ */
+const ROOMS = [
+  { id: "dev-1", name: "DEV FLOOR 1", role: "dev", accent: "var(--dev)", top: `<div class="rt rt-crane" style="left:26%"></div><div class="rt rt-ac" style="right:12%"></div>` },
+  { id: "dev-2", name: "DEV FLOOR 2", role: "dev", accent: "var(--dev)", top: `<div class="rt rt-tank" style="left:14%"></div><div class="rt rt-ac" style="left:40%"></div><div class="rt rt-ac" style="left:54%"></div>` },
+  { id: "research", name: "RESEARCH & REVIEW", role: "research", accent: "var(--res)", top: `<svg class="rt rt-dish" style="left:20%" viewBox="0 0 34 34"><path d="M4 18 A13 13 0 0 0 26 4 Z" fill="#232a5a" stroke="#c3a6ff" stroke-opacity=".5"/><path d="M15 11 L24 4" stroke="#c3a6ff" stroke-width="1.5"/><circle cx="25" cy="3.5" r="2" fill="#c3a6ff"/><path d="M14 18 L12 34 M14 18 L18 34" stroke="#39427a" stroke-width="2"/></svg><div class="rt rt-ac" style="right:16%"></div>` },
+  { id: "lab", name: "TEST LAB", role: "test", accent: "var(--lab)", top: `<div class="rt rt-dome" style="left:50%;margin-left:-40px"></div>` },
+];
+const ROOM = Object.fromEntries(ROOMS.map(r => [r.id, r]));
+ROOM.pods = { id: "pods", name: "SLEEP PODS", role: null };
+
+/* ============ state (demo seed) ============ */
+const t0 = now();
+const TEAM_COLORS = ["#ffcf5a", "#5fe0ff", "#ff8fd8", "#b9ff6a"];
+const state = {
+  done: 0,
+  accounts: [
+    { id: "claude-a", provider: "claude", label: "Claude", main: true, on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "5h window", rem: 62, resetAt: t0 + 1 * HR + 42 * MIN, cap: 6e6 }, { key: "weekly", label: "Weekly", rem: 71, resetAt: t0 + 3 * DAY + 4 * HR, cap: 50e6 }] },
+    { id: "claude-b", provider: "claude", label: "Claude B", plan: "Pro", on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "5h", rem: 84, resetAt: t0 + 3 * HR + 10 * MIN, cap: 2.5e6 }, { key: "weekly", label: "Week", rem: 90, resetAt: t0 + 5 * DAY + 2 * HR, cap: 20e6 }] },
+    { id: "codex-1", provider: "codex", label: "Codex 1", plan: "Plus", on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "5h", rem: 45, resetAt: t0 + 58 * MIN, cap: 3e6 }, { key: "weekly", label: "Week", rem: 58, resetAt: t0 + 2 * DAY + 9 * HR, cap: 25e6 }] },
+    { id: "codex-2", provider: "codex", label: "Codex 2", plan: "Plus", on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "5h", rem: 22, resetAt: t0 + 2 * HR + 5 * MIN, cap: 1.5e6 }, { key: "weekly", label: "Week", rem: 40, resetAt: t0 + 4 * DAY, cap: 10e6 }] },
+    { id: "codex-3", provider: "codex", label: "Codex 3", plan: "Plus", on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "5h", rem: 91, resetAt: t0 + 4 * HR + 20 * MIN, cap: 1.5e6 }, { key: "weekly", label: "Week", rem: 77, resetAt: t0 + 6 * DAY, cap: 10e6 }] },
+    { id: "cursor", provider: "cursor", label: "Cursor", plan: "Pro", on: true, draw: 0, hist: [],
+      meters: [{ key: "session", label: "Fast req", rem: 38, resetAt: t0 + 11 * DAY, cap: 3e6 }, { key: "weekly", label: "Cycle", rem: 54, resetAt: t0 + 11 * DAY, cap: 8e6 }] },
+  ],
+  bosses: [
+    { id: "boss-1", name: "Checkout Boss", team: TEAM_COLORS[0], account: "claude-a", model: "opus-5.5", status: "working", project: "~/code/shop",
+      objective: "Ship Checkout v2", say: "Probe — run unit suite on cart/* once Atlas pushes.",
+      plan: [{ text: "Map existing payment flow", agent: "scout" }, { text: "Checkout API endpoints", agent: "forge" }, { text: "Checkout page UI", agent: "pixel" }, { text: "Cart state refactor", agent: "atlas" }, { text: "Stripe webhooks", agent: "bolt" }, { text: "E2E suite green", agent: "spec" }],
+      queue: ["Coupon code support", "Order confirmation email"], tokens: 214e3, tools: 61, startedAt: t0 - 47 * MIN, log: [], files: [] },
+    { id: "boss-2", name: "Search Boss", team: TEAM_COLORS[1], account: "claude-a", model: "opus-5.5", status: "working", project: "~/code/search",
+      objective: "Search Revamp", say: "Kit — typeahead must stay under 80 ms p95.",
+      plan: [{ text: "ADR: Postgres FTS vs Elastic", agent: "sage" }, { text: "Index schema + backfill", agent: "rook" }, { text: "Typeahead API", agent: "kit" }, { text: "Relevance tests", agent: "quark" }],
+      queue: ["Synonyms dictionary"], tokens: 98e3, tools: 33, startedAt: t0 - 26 * MIN, log: [], files: [] },
+  ],
+  agents: [],
+};
+
+/* ============ lookups ============ */
+const accById = id => state.accounts.find(a => a.id === id);
+const bossById = id => state.bosses.find(b => b.id === id);
+const mainAcc = () => state.accounts.find(a => a.main) || state.accounts[0];
+const agentById = id => state.agents.find(a => a.id === id) || bossById(id);
+const isBoss = a => !!a && state.bosses.includes(a);
+const powered = a => { const acc = accById(a.account); return !!acc && acc.on && acc.meters[0].rem > 0; };
+const effStatus = a => a.room === "pods" ? "idle" : powered(a) ? a.status : "idle";
+const isActive = a => { const s = effStatus(a); return s === "working" || s === "thinking"; };
+const colorOf = a => PHEX[accById(a.account)?.provider] || "#ff8a5c";
+const teamOf = a => bossById(a.boss)?.team || "#8b94bb";
+const bossColor = b => shade(b.team, -.05);
+const shortTool = t => { if (!t) return ""; const [v, ...r] = t.split(" "); const rest = r.join(" ");
+  if (v === "Bash") return "$ " + rest; const base = rest.includes("/") && !rest.includes(" ") ? rest.split("/").filter(Boolean).pop() : rest; return `${v} ${base}`; };
+
+function addAgent(p, quiet) {
+  const room = ROOM[p.room] ? p.room : "pods";
+  let slot = null;
+  if (room !== "pods") {
+    const taken = new Set(state.agents.filter(a => a.room === room).map(a => a.slot));
+    slot = p.slot ?? [...Array(SLOTS).keys()].find(i => !taken.has(i));
+    if (slot === undefined) return null;
+  }
+  const a = { role: ROOM[room].role || "dev", progress: 0, tokens: 0, tools: 0, startedAt: now(), bubble: "", log: [], files: [], boss: state.bosses[0]?.id, ...p, room, slot };
+  if (room === "pods") a.status = "idle";
+  if (!a.log.length) a.log = [{ t: now(), text: a.bubble || (a.task ? `▸ assigned: ${a.task}` : "▸ resting") }];
+  state.agents.push(a);
+  if (!quiet) a.enter = true;
+  return a;
+}
+function moveAgent(a, room) {
+  if (room !== "pods") {
+    const taken = new Set(state.agents.filter(x => x.room === room && x !== a).map(x => x.slot));
+    const slot = [...Array(SLOTS).keys()].find(i => !taken.has(i));
+    if (slot === undefined) return false;
+    a.slot = slot; a.role = ROOM[room].role;
+  } else a.slot = null;
+  a.room = room; a.enter = true;
+  return true;
+}
+[
+  ["forge", "Forge", "boss-1", "dev-1", "codex-1", "codex", "working", "Build checkout API endpoints (POST /orders, /payments/intent)", 64, 14, "Edit src/api/orders.ts"],
+  ["pixel", "Pixel", "boss-1", "dev-1", "cursor", "cursor-agent", "working", "Checkout page UI with address + card validation", 41, 11, "Write src/ui/CheckoutForm.tsx"],
+  ["atlas", "Atlas", "boss-1", "dev-1", "claude-b", "sonnet-5.5", "thinking", "Refactor cart state into a single store", 22, 8, ""],
+  ["bolt", "Bolt", "boss-1", "dev-1", "codex-2", "codex", "waiting", "Stripe webhook handler + signature verification", 55, 19, ""],
+  ["nova", "Nova", "boss-1", "dev-1", "claude-a", "sonnet-5.5", "working", "Shipping-rate calculator service", 33, 7, "Read src/shipping/rates.ts"],
+  ["rook", "Rook", "boss-2", "dev-2", "codex-1", "codex", "working", "Search index schema + backfill job", 18, 4, "Grep \"tsvector\""],
+  ["juno", "Juno", "boss-1", "dev-2", "cursor", "cursor-agent", "done", "Tax line items in cart summary", 100, 21, ""],
+  ["kit", "Kit", "boss-2", "dev-2", "codex-2", "codex", "working", "Typeahead API with prefix cache", 47, 12, "Edit src/search/typeahead.ts"],
+  ["scout", "Scout", "boss-1", "research", "claude-b", "sonnet-5.5", "working", "Map payment flow across services/orders and services/billing", 80, 22, "Grep \"createIntent\""],
+  ["lens", "Lens", "boss-1", "research", "claude-a", "opus-5.5", "working", "Review PR #128 — cart totals & rounding", 30, 6, "Read PR #128 diff"],
+  ["sage", "Sage", "boss-2", "research", "claude-a", "sonnet-5.5", "thinking", "ADR: Postgres FTS vs Elastic", 12, 3, ""],
+  ["probe", "Probe", "boss-1", "lab", "codex-3", "codex", "working", "Unit suite: cart/*, orders/*", 70, 9, "Bash vitest run cart/"],
+  ["spec", "Spec", "boss-1", "lab", "codex-3", "codex", "error", "Playwright e2e: checkout happy path + declined card", 48, 13, "✗ 2 tests failed"],
+  ["quark", "Quark", "boss-2", "lab", "codex-3", "codex", "working", "Relevance tests for top 200 queries", 26, 5, "Bash vitest run search/"],
+  ["vex", "Vex", "boss-1", "pods", "codex-3", "codex", "idle", "", 0, 2, ""],
+  ["mochi", "Mochi", "boss-2", "pods", "claude-b", "sonnet-5.5", "idle", "", 0, 1, ""],
+  ["pip", "Pip", "boss-1", "pods", "cursor", "cursor-agent", "idle", "", 0, 3, ""],
+].forEach(([id, name, boss, room, account, model, status, task, progress, ago, bubble]) =>
+  addAgent({ id, name, boss, room, account, model, status, task, progress, startedAt: t0 - ago * MIN, tokens: Math.round(ago * rand(2200, 3800)), tools: Math.round(ago * 1.7), bubble }, true));
+agentById("bolt").approval = { cmd: "npm install stripe@^17", reason: "Add the Stripe SDK dependency" };
+agentById("spec").errorAt = t0;
+agentById("juno").doneAt = t0;
+
+/* ============ demo content ============ */
+const TOOLS = {
+  dev: ["Read src/api/checkout.ts", "Edit src/api/orders.ts", "Grep \"createOrder\"", "Bash npm run typecheck", "Write src/lib/stripe.ts", "Edit src/ui/CheckoutForm.tsx", "Bash git diff --stat", "Read src/cart/store.ts", "Edit src/search/index.ts", "Bash npm run lint"],
+  research: ["Grep \"payment\"", "Read services/billing/README.md", "Glob **/*.proto", "Read services/orders/handler.go", "Read PR #128 diff", "Comment L42: guard null", "Bash gh pr checks 128", "Read docs/adr/014.md"],
+  test: ["Bash vitest run cart/", "Bash playwright test checkout", "Read test-results/trace.zip", "Edit tests/checkout.spec.ts", "Bash vitest --coverage", "Bash vitest run search/"],
+};
+const TASK_POOL = {
+  "boss-1": ["Coupon code support", "Order confirmation email", "Rate-limit /checkout", "Fix flaky cart totals test", "Guest checkout flow", "Retry webhook delivery", "Gift card redemption"],
+  "boss-2": ["Synonyms dictionary", "Spell-correct suggestions", "Search analytics events", "Facet counts endpoint", "Highlight matched terms", "Reindex on product update"],
+};
+const NAMES = ["Echo", "Fern", "Glitch", "Hex", "Iris", "Jolt", "Koda", "Luma", "Nib", "Orbit", "Rune", "Sprout", "Tango", "Umi", "Vega", "Wren", "Zed", "Biscuit", "Dot", "Noodle"];
+const APPROVALS = [
+  { cmd: "rm -rf dist && npm run build", reason: "Clean rebuild before integration tests" },
+  { cmd: "git push origin feat/checkout-v2", reason: "Push branch for CI" },
+  { cmd: "npx prisma migrate dev", reason: "Apply orders.currency migration" },
+];
+const NEXT_STOP = { dev: "lab", test: "hq", research: "dev-1" };
+const MODEL_FOR = { claude: ["sonnet-5.5", "opus-5.5"], codex: ["codex"], cursor: ["cursor-agent"] };
+
+/* ============ build static DOM ============ */
+const slotEls = {}, acctEls = {}, bossEls = {};
+
+function buildCity() {
+  $("#rooms").innerHTML = ROOMS.map(r => `<div class="room" id="room-${r.id}" style="--racc:${r.accent}">
+      <div class="rooftop">${r.top}</div>
+      <div class="room-h"><i class="lamp"></i><span class="sign">${r.name}</span><span class="occ" id="occ-${r.id}"></span></div>
+      <div class="slots" id="slots-${r.id}"></div></div>`).join("");
+  for (const r of ROOMS) {
+    const wrap = $(`#slots-${r.id}`);
+    for (let i = 0; i < SLOTS; i++) {
+      const d = document.createElement("div");
+      d.className = "slot empty";
+      const h = hash(r.id + i);
+      d.innerHTML = `<span class="crown">♛</span><span class="say"></span><div class="art" style="--dx:${3 + h % 5}px;--dy:${2 + (h >>> 3) % 3}px;--wd:${7 + (h >>> 6) % 6}s;animation-delay:-${(h >>> 9) % 7}s"></div><div class="pad"></div><div class="dname"></div><div class="dacc"></div><div class="dbar"><i></i></div>`;
+      d.addEventListener("click", () => { const a = agentAt(r.id, i); if (a) openDrawer(a.id); });
+      d.addEventListener("mouseenter", () => { const a = agentAt(r.id, i); if (a) highlight(a.account); });
+      d.addEventListener("mouseleave", () => highlight(null));
+      wrap.appendChild(d);
+      slotEls[`${r.id}:${i}`] = { root: d, say: $(".say", d), art: $(".art", d), name: $(".dname", d), acc: $(".dacc", d), bar: $(".dbar i", d), key: null, sayKey: null };
+    }
+  }
+}
+const agentAt = (room, i) => state.agents.find(a => a.room === room && a.slot === i);
+
+function ensureBossRooms() {
+  const wrap = $("#bosses");
+  for (const b of state.bosses) {
+    if (bossEls[b.id]) continue;
+    const el = document.createElement("div");
+    el.className = "bossroom";
+    el.id = `boss-${b.id}`;
+    el.innerHTML = `<div class="br-head"><span class="sign">♛ <span class="bn-name"></span></span><small class="bn-proj"></small><span class="tcount"></span></div>
+      <div class="br-body"><div class="br-char"></div><div style="min-width:0"><div class="ph-label">OBJECTIVE</div><div class="objective"></div><ol class="plan"></ol></div></div>
+      <div class="br-say"></div>
+      <div class="br-queue"></div>`;
+    el.addEventListener("click", () => openDrawer(b.id));
+    el.addEventListener("mouseenter", () => highlightTeam(b.id));
+    el.addEventListener("mouseleave", () => highlightTeam(null));
+    wrap.appendChild(el);
+    bossEls[b.id] = { root: el, name: $(".bn-name", el), proj: $(".bn-proj", el), count: $(".tcount", el), char: $(".br-char", el), obj: $(".objective", el), plan: $(".plan", el), say: $(".br-say", el), queue: $(".br-queue", el), key: null };
+  }
+  for (const id of Object.keys(bossEls)) if (!bossById(id)) { bossEls[id].root.remove(); delete bossEls[id]; }
+}
+
+function buildAccounts() {
+  $("#main-accounts").innerHTML = ""; $("#small-accounts").innerHTML = "";
+  for (const acc of state.accounts) {
+    const el = document.createElement("div");
+    el.className = `acct ${acc.main ? "main" : "small"}`;
+    el.id = `acct-${acc.id}`;
+    el.style.setProperty("--acc", PCOLOR[acc.provider]);
+    const [s, w] = acc.meters;
+    if (acc.main) {
+      const C1 = 2 * Math.PI * 54, C2 = 2 * Math.PI * 42;
+      el.innerHTML = `<div class="m-top"><span class="tag">MAIN</span><span class="m-name">${esc(acc.label)}</span><button class="breaker on" title="Breaker"></button></div>
+        <div class="m-body">
+          <svg class="rings" viewBox="0 0 132 132">
+            <circle class="trk" cx="66" cy="66" r="54" stroke-width="11"/><circle class="arc a1" cx="66" cy="66" r="54" stroke-width="11" stroke-dasharray="${C1}" transform="rotate(-90 66 66)"/>
+            <circle class="trk" cx="66" cy="66" r="42" stroke-width="6"/><circle class="arc a2" cx="66" cy="66" r="42" stroke-width="6" stroke-dasharray="${C2}" transform="rotate(-90 66 66)"/>
+            <text x="66" y="69" font-size="27" font-weight="700" class="r-pct"></text><text x="66" y="86" font-size="10" style="fill:#8b94bb">5h left</text>
+          </svg>
+          <div class="ms-list">
+            <div class="ms"><span>${esc(s.label)}</span><b class="ms-s"></b><small class="ms-sr"></small></div>
+            <div class="ms"><span>${esc(w.label)}</span><b class="ms-w"></b><small class="ms-wr"></small></div>
+            <div class="ms"><span>Draw</span><b class="ms-d"></b><small class="ms-a"></small></div>
+          </div>
+        </div>
+        <svg class="spark" viewBox="0 0 300 44" preserveAspectRatio="none"><defs><linearGradient id="sg-${acc.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${PHEX[acc.provider]}" stop-opacity=".45"/><stop offset="1" stop-color="${PHEX[acc.provider]}" stop-opacity="0"/></linearGradient></defs><path class="sp-a" fill="url(#sg-${acc.id})"/><path class="sp-l" fill="none" stroke="${PHEX[acc.provider]}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>
+        <div class="eta"></div>
+        <div class="feeds"><span>Backup cells feeding in</span><b class="fd"></b></div>`;
+      acctEls[acc.id] = { root: el, main: true, a1: $(".a1", el), a2: $(".a2", el), C1, C2, pct: $(".r-pct", el), s: $(".ms-s", el), sr: $(".ms-sr", el), w: $(".ms-w", el), wr: $(".ms-wr", el),
+        d: $(".ms-d", el), a: $(".ms-a", el), spA: $(".sp-a", el), spL: $(".sp-l", el), eta: $(".eta", el), fd: $(".fd", el), breaker: $(".breaker", el) };
+      $("#main-accounts").appendChild(el);
+    } else {
+      el.innerHTML = `<div class="batt-wrap"><div class="batt"><i class="bfill"></i><span></span></div><small>${esc(s.label)}</small></div>
+        <div class="s-info">
+          <div class="s-top"><b>${esc(acc.label)}</b><span class="plan">${esc(acc.plan || "")}</span><button class="breaker on" title="Breaker"></button></div>
+          <div class="s-meters">${acc.meters.map(m => `<div data-m="${m.key}"><div class="sm-l"><span>${esc(m.label)}</span><b></b></div><div class="thin"><i></i></div><div class="sm-r"></div></div>`).join("")}</div>
+          <div class="s-foot"><span>⚡ <b class="sf-d"></b>/min · <span class="sf-a"></span></span><span class="sf-eta"></span></div>
+        </div>`;
+      acctEls[acc.id] = { root: el, main: false, fill: $(".bfill", el), pct: $(".batt span", el), d: $(".sf-d", el), a: $(".sf-a", el), eta: $(".sf-eta", el), breaker: $(".breaker", el),
+        meters: Object.fromEntries(acc.meters.map(m => { const x = $(`[data-m="${m.key}"]`, el); return [m.key, { lab: $("b", x), bar: $(".thin i", x), r: $(".sm-r", x) }]; })) };
+      $("#small-accounts").appendChild(el);
+    }
+    acctEls[acc.id].breaker.addEventListener("click", e => { e.stopPropagation(); toggleBreaker(acc.id); });
+    el.addEventListener("mouseenter", () => highlight(acc.id));
+    el.addEventListener("mouseleave", () => highlight(null));
+  }
+}
+
+function buildSky() {
+  const shadows = (n, a, b) => Array.from({ length: n }, () => `${Math.round(rand(0, 2400))}px ${Math.round(rand(0, 900))}px 0 ${Math.random() < .08 ? 1 : 0}px rgba(255,255,255,${rand(a, b).toFixed(2)})`).join(",");
+  $("#stars").style.boxShadow = shadows(220, .15, .6);
+  $("#stars2").style.boxShadow = shadows(70, .5, 1);
+  let svg = "";
+  const layer = (fill, minH, maxH, winOp, x) => {
+    while (x < 1600) {
+      const w = rand(34, 92), h = rand(minH, maxH), r = Math.random() < .4 ? 8 : 2;
+      svg += `<rect x="${x.toFixed(0)}" y="${(320 - h).toFixed(0)}" width="${w.toFixed(0)}" height="${(h + 10).toFixed(0)}" rx="${r}" fill="${fill}"/>`;
+      for (let wy = 320 - h + 10; wy < 312; wy += 12) for (let wx = x + 6; wx < x + w - 6; wx += 10)
+        if (Math.random() < winOp) svg += `<rect x="${wx.toFixed(0)}" y="${wy.toFixed(0)}" width="4" height="5" rx="1" fill="${pick(["#ffd98a", "#9fd8ff", "#ffb3e6"])}" opacity="${rand(.25, .7).toFixed(2)}"/>`;
+      x += w + rand(2, 14);
+    }
+  };
+  layer("#0f1236", 120, 300, .05, -20);
+  layer("#0a0c26", 60, 190, .08, 10);
+  $("#far").innerHTML = svg;
+}
+
+function buildPicker() {
+  const opts = [["mix", "Mix", "Every agent gets a random one of the 10"], ...SPECIES_IDS.map(k => [k, SPECIES[k].name, SPECIES[k].desc])];
+  $("#sp-grid").innerHTML = opts.map(([k, name, desc], i) => {
+    const sp = k === "mix" ? null : k;
+    const prev = [["working", PHEX.claude], ["thinking", PHEX.codex], ["idle", PHEX.cursor]]
+      .map(([st, col], j) => charSVG(`prev-${k}-${j}`, st, { species: sp || SPECIES_IDS[(j * 3 + 1) % 10], color: col })).join("");
+    return `<button class="sp-card${charMode === k ? " sel" : ""}" data-sp="${k}"><span class="sp-num">${i === 0 ? "★" : "#" + i}</span><div class="sp-prev">${prev}</div><b>${esc(name)}</b><small>${esc(desc)}</small></button>`;
+  }).join("");
+}
+
+/* ============ rendering ============ */
+function slotBubble(a, st) {
+  if (!powered(a)) return ["no power", "dim"];
+  if (st === "waiting") return ["needs you!", "warn"];
+  if (st === "error") return [(a.bubble || "tests failing").replace(/^✗\s*/, ""), "bad"];
+  if (st === "done") return ["done ✓", "ok"];
+  if (st === "working") return [shortTool(a.bubble), ""];
+  return ["", ""];
+}
+
+function renderRooms() {
+  for (const r of ROOMS) {
+    let active = 0, count = 0;
+    for (let i = 0; i < SLOTS; i++) {
+      const e = slotEls[`${r.id}:${i}`], a = agentAt(r.id, i);
+      if (!a) {
+        if (e.key !== "empty") {
+          e.root.className = "slot empty"; e.root.style.removeProperty("--acc");
+          e.art.innerHTML = `<div class="free">free</div>`; e.name.textContent = ""; e.acc.textContent = ""; e.bar.style.width = "0"; e.say.textContent = ""; e.say.className = "say";
+          e.key = "empty"; e.sayKey = null;
+        }
+        continue;
+      }
+      count++;
+      const st = effStatus(a);
+      if (st === "working" || st === "thinking") active++;
+      const acc = accById(a.account);
+      const key = `${a.id}:${st}:${a.account}:${charMode}`;
+      if (e.key !== key) {
+        e.art.innerHTML = charSVG(a.id, st, { color: colorOf(a) });
+        e.root.className = `slot s-${st}${a.enter ? " enter" : ""}`;
+        a.enter = false;
+        e.key = key;
+        e.name.innerHTML = `<i></i>${esc(a.name)}`;
+      }
+      e.root.style.setProperty("--acc", PCOLOR[acc.provider]);
+      e.root.style.setProperty("--team", teamOf(a));
+      e.root.classList.toggle("hl", !!hlAcc && hlAcc === a.account);
+      e.root.classList.toggle("thl", !!hlTeam && hlTeam === a.boss);
+      e.acc.textContent = acc.label.toUpperCase();
+      e.bar.style.width = `${Math.round(a.progress)}%`;
+      const [txt, cls] = slotBubble(a, st);
+      if (e.sayKey !== txt + cls) {
+        e.say.textContent = txt; e.say.className = `say ${cls}`;
+        if (txt && cls !== "warn") { void e.say.offsetWidth; e.say.classList.add("pop"); }
+        e.sayKey = txt + cls;
+      }
+    }
+    $(`#occ-${r.id}`).textContent = `${count}/${SLOTS}`;
+    $(`#room-${r.id}`).classList.toggle("lit", active > 0);
+  }
+}
+
+let podKey = "";
+function renderPods() {
+  const sleepers = state.agents.filter(a => a.room === "pods");
+  const key = sleepers.map(a => `${a.id}:${a.account}:${a.enter ? 1 : 0}:${a.boss}`).join("|") + charMode + hlAcc + hlTeam;
+  $("#occ-pods").textContent = `${sleepers.length} resting`;
+  if (key === podKey) return;
+  podKey = key;
+  const n = Math.max(10, sleepers.length + 2);
+  let html = "";
+  for (let i = 0; i < n; i++) {
+    const a = sleepers[i];
+    if (!a) { html += `<div class="pod empty"><div class="pod-art"></div><div class="dname" style="color:var(--dim);font-family:var(--mono);font-size:9.5px;font-weight:400">empty</div></div>`; continue; }
+    const acc = accById(a.account);
+    html += `<div class="pod${a.enter ? " enter" : ""}${hlAcc === a.account ? " hl" : ""}${hlTeam === a.boss ? " thl" : ""}" data-open="${a.id}" style="--acc:${PCOLOR[acc.provider]};--team:${teamOf(a)}"><span class="crown">♛</span>
+      <div class="pod-art">${charSVG(a.id, "idle", { color: colorOf(a) })}</div><div class="dname s-pods"><i></i>${esc(a.name)}</div><div class="dacc">${esc(acc.label.toUpperCase())}</div></div>`;
+    a.enter = false;
+  }
+  $("#pods").innerHTML = html;
+}
+
+function planStatus(step) {
+  if (step.done) return "done";
+  const a = state.agents.find(x => x.id === step.agent);
+  if (!a || a.room === "pods") return "pending";
+  return { working: "active", thinking: "active", waiting: "waiting", error: "error", done: "done" }[effStatus(a)] || "pending";
+}
+
+function renderBosses() {
+  ensureBossRooms();
+  for (const b of state.bosses) {
+    const e = bossEls[b.id], st = effStatus(b);
+    const team = state.agents.filter(a => a.boss === b.id);
+    e.root.style.setProperty("--team", b.team);
+    e.root.classList.toggle("hl", hlTeam === b.id);
+    e.name.textContent = b.name.toUpperCase();
+    e.proj.textContent = `${b.project || ""} · ${accById(b.account)?.label || ""} ${b.model}`;
+    e.count.textContent = `${team.filter(isActive).length}/${team.length} busy`;
+    const key = st + charMode + b.team;
+    if (e.key !== key) { e.char.innerHTML = charSVG(b.id, st, { boss: true, color: bossColor(b) }); e.key = key; }
+    e.obj.textContent = b.objective;
+    e.plan.innerHTML = b.plan.slice(-5).map(s => { const ps = planStatus(s); return `<li class="${ps}"><i>${ps === "done" ? "✓" : ""}</i><span>${esc(s.text)}</span></li>`; }).join("");
+    e.say.textContent = "💬 " + b.say;
+    e.queue.innerHTML = `<span class="ql">QUEUE</span>` + (b.queue.length ? b.queue.map(q => `<span class="qchip">${esc(q)}</span>`).join("") : `<span class="qchip" style="opacity:.5">empty</span>`);
+  }
+  $("#hq-meta").textContent = `${state.bosses.length} boss${state.bosses.length === 1 ? "" : "es"} · ${state.bosses.reduce((s, b) => s + b.queue.length, 0)} queued`;
+  $("#city-sub").textContent = `${state.bosses.length} projects · ${state.agents.length} agents`;
+}
+
+function etaInfo(acc) {
+  const s = acc.meters[0], perMin = acc.draw / s.cap * 100, resetIn = s.resetAt - now();
+  if (!acc.on) return { text: "breaker open", cls: "" };
+  if (s.rem <= 0) return { text: `empty · back in ${fmtDur(resetIn)}`, short: "empty", cls: "bad" };
+  if (perMin < 0.001) return { text: "idle", cls: "" };
+  const eta = s.rem / perMin * MIN;
+  return eta > resetIn ? { text: "lasts until reset", short: "✓ to reset", cls: "good" } : { text: `runs dry in ~${fmtDur(eta)} (reset in ${fmtDur(resetIn)})`, short: `~${fmtDur(eta)} left`, cls: "bad" };
+}
+
+function renderAccounts() {
+  for (const acc of state.accounts) {
+    const e = acctEls[acc.id], [s, w] = acc.meters;
+    const users = state.agents.filter(a => a.account === acc.id && a.room !== "pods").length + state.bosses.filter(b => b.account === acc.id).length;
+    e.root.classList.toggle("off", !acc.on);
+    e.root.classList.toggle("low", s.rem < 25 && s.rem >= 10);
+    e.root.classList.toggle("crit", s.rem < 10);
+    e.breaker.classList.toggle("on", acc.on);
+    const eta = etaInfo(acc);
+    if (e.main) {
+      e.a1.style.strokeDashoffset = e.C1 * (1 - Math.max(0, s.rem) / 100);
+      e.a2.style.strokeDashoffset = e.C2 * (1 - Math.max(0, w.rem) / 100);
+      e.pct.textContent = `${Math.round(s.rem)}%`;
+      e.s.textContent = `${Math.round(s.rem)}%`; e.sr.textContent = `↻ ${fmtDur(s.resetAt - now())}`;
+      e.w.textContent = `${Math.round(w.rem)}%`; e.wr.textContent = `↻ ${fmtDur(w.resetAt - now())}`;
+      e.d.textContent = `${fmtK(acc.draw)}/min`; e.a.textContent = `${users} on it`;
+      const h = acc.hist, max = Math.max(1, ...h);
+      if (h.length > 1) {
+        const line = h.map((v, i) => `${i ? "L" : "M"}${(i / (h.length - 1) * 300).toFixed(1)},${(42 - v / max * 36).toFixed(1)}`).join("");
+        e.spL.setAttribute("d", line); e.spA.setAttribute("d", `${line}L300,44L0,44Z`);
+      }
+      e.eta.className = `eta ${eta.cls}`;
+      e.eta.textContent = eta.cls === "good" ? "✓ At this pace the 5h window lasts until reset" : eta.cls === "bad" ? `⚠ At this pace it ${eta.text}` : eta.text;
+      const backups = state.accounts.filter(a => !a.main && a.on);
+      e.fd.textContent = `${backups.length} · ${fmtK(backups.reduce((sum, a) => sum + a.draw, 0))}/min`;
+    } else {
+      e.fill.style.width = `${Math.max(0, s.rem)}%`;
+      e.pct.textContent = `${Math.round(s.rem)}%`;
+      for (const m of acc.meters) {
+        const me = e.meters[m.key];
+        me.lab.textContent = `${Math.round(m.rem)}%`;
+        me.bar.style.width = `${Math.max(0, m.rem)}%`;
+        me.bar.style.setProperty("--mc", m.rem < 10 ? "var(--bad)" : m.rem < 25 ? "var(--warn)" : "var(--acc)");
+        me.r.textContent = `↻ ${fmtDur(m.resetAt - now())}`;
+      }
+      e.d.textContent = fmtK(acc.draw);
+      e.a.textContent = `${users} agent${users === 1 ? "" : "s"}`;
+      e.eta.textContent = eta.short || eta.text;
+      e.eta.className = `sf-eta ${eta.cls === "bad" ? "warn" : ""}`;
+    }
+  }
+  const totalDraw = state.accounts.reduce((sum, a) => sum + a.draw, 0);
+  $("#grid-sum").innerHTML = `<b>${fmtK(totalDraw)}</b> tok/min<br><b>${state.accounts.filter(a => a.on).length}/${state.accounts.length}</b> online`;
+}
+
+function renderStats() {
+  const all = [...state.agents, ...state.bosses];
+  const active = all.filter(isActive).length;
+  const draw = state.accounts.reduce((s, a) => s + a.draw, 0);
+  const waiting = state.agents.filter(a => effStatus(a) === "waiting").length;
+  const mr = mainAcc().meters[0].rem;
+  $("#stats").innerHTML = [
+    ["Bosses", state.bosses.length],
+    ["Active agents", `${active}/${all.length}`],
+    ["In pods", state.agents.filter(a => a.room === "pods").length],
+    ["Tokens / min", fmtK(draw)],
+    ["Tasks done", state.done],
+    ["Needs you", waiting, waiting ? "warn" : ""],
+    ["Main power", `${Math.round(mr)}%`, mr < 10 ? "bad" : mr < 25 ? "warn" : ""],
+  ].map(([k, v, c]) => `<div class="chip ${c || ""}"><span>${k}</span><b>${esc(v)}</b></div>`).join("");
+  $("#side-n").textContent = waiting || "";
+}
+
+function renderSidebar() {
+  const all = [...state.agents, ...state.bosses];
+  const count = s => all.filter(a => a.room !== "pods" && effStatus(a) === s).length;
+  const free = ROOMS.length * SLOTS - state.agents.filter(a => a.room !== "pods").length;
+  $("#status-grid").innerHTML = [["working", "Working"], ["thinking", "Thinking"], ["waiting", "Needs you"], ["error", "Failing"], ["pods", "In pods"], ["free", "Free spots"]]
+    .map(([k, l]) => `<div class="sg s-${k}"><b>${k === "free" ? free : k === "pods" ? state.agents.filter(a => a.room === "pods").length : count(k)}</b><span>${l}</span></div>`).join("");
+  $("#teams").innerHTML = state.bosses.map(b => { const t = state.agents.filter(a => a.boss === b.id);
+    return `<div class="team-row" data-open="${b.id}" style="--team:${b.team}"><i>♛</i>${esc(b.name)}<span>${t.filter(isActive).length} busy · ${t.length} total</span></div>`; }).join("");
+  $("#fleet-total").textContent = `${all.length} agents`;
+  const waiting = state.agents.filter(a => effStatus(a) === "waiting");
+  $("#needs").innerHTML = waiting.length
+    ? `<div class="needs-h">⚠ WAITING ON YOU</div>` + waiting.map(a => `<div class="need"><p><b>${esc(a.name)}</b> · ${esc(ROOM[a.room].name.toLowerCase())} · ${esc(bossById(a.boss)?.name || "")}</p>
+        <code>$ ${esc(a.approval?.cmd || a.bubble)}</code>
+        <div class="btns"><button class="btn ok" data-approve="${a.id}">Approve</button><button class="btn no" data-deny="${a.id}">Deny</button><button class="btn" data-open="${a.id}">Open</button></div></div>`).join("")
+    : `<div class="all-clear">✓ Nobody is waiting on you.</div>`;
+}
+
+function renderClock() { $("#clock").textContent = hhmmss(now()); }
+function renderAll() { renderBosses(); renderRooms(); renderPods(); renderAccounts(); renderStats(); renderSidebar(); renderDrawer(); renderClock(); drawWire(); }
+
+/* ============ the one power line: main account → HQ ============ */
+let wireKey = "";
+function drawWire(force) {
+  const svg = $("#wires");
+  if (getComputedStyle(svg).display === "none") return;
+  const layout = $("#layout"), main = mainAcc();
+  const lr = layout.getBoundingClientRect(), ar = acctEls[main.id].root.getBoundingClientRect(), hr = $("#hq").getBoundingClientRect();
+  const key = [lr.width, lr.height, ar.top - lr.top, hr.left - lr.left, hr.top - lr.top, main.on, main.meters[0].rem > 0, hlAcc === main.id].join(",");
+  if (!force && key === wireKey) return;
+  wireKey = key;
+  svg.setAttribute("width", lr.width); svg.setAttribute("height", lr.height);
+  svg.setAttribute("viewBox", `0 0 ${lr.width} ${lr.height}`);
+  svg.classList.toggle("hl", hlAcc === main.id);
+  if (!main.on || main.meters[0].rem <= 0) { svg.innerHTML = ""; return; }
+  const color = PHEX[main.provider];
+  const sx = ar.right - lr.left, sy = ar.top - lr.top + 34;
+  const ex = hr.left - lr.left, ey = hr.top - lr.top + 30;
+  const mx = sx + (ex - sx) * .5;
+  const d = `M${sx},${sy} L${mx - 10},${sy} Q${mx},${sy} ${mx},${sy + Math.sign(ey - sy) * 10} L${mx},${ey - Math.sign(ey - sy) * 10} Q${mx},${ey} ${mx + 10},${ey} L${ex},${ey}`;
+  svg.innerHTML = `<path class="wire-base" d="${d}" stroke="${color}"/><path class="wire-flow" d="${d}" stroke="${color}" style="color:${color}"/>
+    <circle class="port" cx="${sx}" cy="${sy}" r="5" fill="${color}"/><circle class="port" cx="${ex}" cy="${ey}" r="5" fill="${color}"/>`;
+}
+
+let hlAcc = null, hlTeam = null;
+function highlight(acc) { hlAcc = acc; for (const [id, e] of Object.entries(acctEls)) e.root.classList.toggle("hl", id === acc); renderRooms(); renderPods(); drawWire(); }
+function highlightTeam(id) { hlTeam = id; renderRooms(); renderPods(); renderBosses(); }
+
+/* ============ flying packets ============ */
+function elFor(where) {
+  if (where === "hq") return $("#hq");
+  if (bossEls[where]) return bossEls[where].root;
+  return $(`#room-${where}`);
+}
+function flyPacket(from, to, label, color) {
+  const a = elFor(from), b = elFor(to), city = $("#city");
+  if (!a || !b) return;
+  const cr = city.getBoundingClientRect(), ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+  const x0 = ra.left + ra.width / 2 - cr.left, y0 = ra.top + ra.height / 2 - cr.top, x1 = rb.left + rb.width / 2 - cr.left, y1 = rb.top + rb.height / 2 - cr.top;
+  const p = document.createElement("div");
+  p.className = "packet"; p.textContent = label; p.style.setProperty("--acc", color || "var(--boss)");
+  city.appendChild(p);
+  const T = (x, y, s) => `translate(${x}px,${y}px) translate(-50%,-50%) scale(${s})`;
+  p.animate([{ transform: T(x0, y0, .5), opacity: 0 }, { transform: T((x0 + x1) / 2, Math.min(y0, y1) - 50, 1), opacity: 1, offset: .5 }, { transform: T(x1, y1, .5), opacity: 0 }],
+    { duration: 1900, easing: "ease-in-out" }).onfinish = () => p.remove();
+}
+
+/* ============ feed / toast / drawer ============ */
+function pushFeed(kind, html) {
+  const li = document.createElement("li");
+  li.className = `k-${kind}`;
+  li.innerHTML = `<time>${hhmmss(now())}</time><p>${html}</p>`;
+  const feed = $("#feed");
+  feed.prepend(li);
+  while (feed.children.length > 80) feed.lastChild.remove();
+}
+let toastT;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2200); }
+
+let drawerId = null, drawerHtml = "";
+function openDrawer(id) { drawerId = id; drawerHtml = ""; $("#drawer").classList.add("open"); $("#scrim").classList.add("open"); renderDrawer(); }
+function closeDrawer() { drawerId = null; $("#drawer").classList.remove("open"); $("#scrim").classList.remove("open"); }
+
+function renderDrawer() {
+  if (!drawerId) return;
+  const a = agentById(drawerId);
+  if (!a) return closeDrawer();
+  const acc = accById(a.account), boss = isBoss(a), st = effStatus(a);
+  const d = $("#drawer"), scroll = d.scrollTop;
+  d.style.setProperty("--acc", boss ? a.team : PCOLOR[acc.provider]);
+  const where = boss ? `HQ · ${a.project || ""}` : a.room === "pods" ? "Sleep pods" : `${ROOM[a.room].name.toLowerCase()} · spot ${a.slot + 1}`;
+  const team = boss ? state.agents.filter(x => x.boss === a.id) : [];
+  const html = `
+    <div class="d-head"><div class="d-av">${charSVG(a.id, st, boss ? { boss: true, color: bossColor(a) } : { color: colorOf(a) })}</div>
+      <div><h2>${esc(a.name)}</h2><p>${esc(where)}</p><p>${esc(acc.label)} · ${esc(a.model)}${boss ? "" : ` · <span style="color:${teamOf(a)}">♛ ${esc(bossById(a.boss)?.name || "no boss")}</span>`}</p></div>
+      <button class="d-close" id="d-close" aria-label="Close">✕</button></div>
+    <div class="d-sec"><span class="pill s-${a.room === "pods" ? "pods" : st}"><i></i>${a.room === "pods" ? "Resting in pod" : STATUS_LABEL[st] || st}</span>${powered(a) ? "" : ` <span class="pill s-error"><i></i>no power · ${esc(acc.label)}</span>`}</div>
+    ${st === "waiting" && a.approval ? `<div class="d-sec need"><p><b>Permission requested</b> — ${esc(a.approval.reason)}</p><code>$ ${esc(a.approval.cmd)}</code>
+      <div class="btns"><button class="btn ok" data-approve="${a.id}">Approve</button><button class="btn no" data-deny="${a.id}">Deny</button></div></div>` : ""}
+    <div class="d-sec"><h3>${boss ? "OBJECTIVE" : "CURRENT TASK"}</h3><div class="d-task">${esc(boss ? a.objective : a.task || "— waiting for a boss to call —")}</div>
+      ${boss || a.room === "pods" ? "" : `<div class="d-bar"><i style="width:${Math.round(a.progress)}%"></i></div>`}</div>
+    ${boss ? `<div class="d-sec"><h3>TEAM (${team.length})</h3><div class="d-team">${team.map(x => `<button data-open="${x.id}" class="s-${x.room === "pods" ? "pods" : effStatus(x)}"><i></i>${esc(x.name)}</button>`).join("")}</div></div>` : ""}
+    <div class="d-sec d-stats">
+      <div><b>${fmtDur(now() - a.startedAt)}</b><span>Elapsed</span></div>
+      <div><b>${fmtK(a.tokens)}</b><span>Tokens</span></div>
+      <div><b>${a.tools}</b><span>Tool calls</span></div>
+      <div><b>${boss ? a.queue.length : Math.round(a.progress) + "%"}</b><span>${boss ? "Queued" : "Progress"}</span></div>
+    </div>
+    <div class="d-sec"><h3>RECENT ACTIVITY</h3><ul class="d-log">${(a.log.length ? a.log : [{ t: now(), text: a.bubble || "—" }]).slice(0, 10).map(l => `<li><time>${hhmmss(l.t)}</time><span>${esc(l.text)}</span></li>`).join("")}</ul></div>
+    ${a.files?.length ? `<div class="d-sec"><h3>FILES TOUCHED</h3><div class="files">${a.files.map(f => `<span>${esc(f)}</span>`).join("")}</div></div>` : ""}
+    <div class="d-sec"><h3>CONTROLS</h3><div class="btns">
+      <button class="btn" data-stub="Focus terminal">Focus terminal</button><button class="btn" data-stub="Send message">Message</button>
+      <button class="btn" data-stub="Pause">Pause</button><button class="btn" data-stub="Move to another account">Move account</button><button class="btn no" data-stub="Kill">Kill</button></div></div>`;
+  if (html === drawerHtml) return;
+  drawerHtml = html;
+  d.innerHTML = html;
+  d.scrollTop = scroll;
+}
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-approve],[data-deny],[data-open],[data-stub],[data-sp],#d-close");
+  if (!t) return;
+  if (t.id === "d-close") return closeDrawer();
+  if (t.dataset.sp) { charMode = t.dataset.sp; store.set("af-char", charMode); buildPicker(); for (const b of Object.values(bossEls)) b.key = null; renderAll(); toast(charMode === "mix" ? "Mix: every agent gets its own character" : `All agents are now ${SPECIES[charMode].name}s`); return; }
+  if (t.dataset.open) return openDrawer(t.dataset.open);
+  if (t.dataset.stub) return toast(`“${t.dataset.stub}” gets wired to the backend in the next phase`);
+  const a = agentById(t.dataset.approve || t.dataset.deny);
+  if (!a) return;
+  if (t.dataset.approve) {
+    a.status = "working"; a.bubble = `Bash ${a.approval?.cmd || ""}`; a.log.unshift({ t: now(), text: `✓ approved: ${a.approval?.cmd}` });
+    pushFeed("done", `<b>You approved</b> ${esc(a.name)}: <span class="mono">${esc(a.approval?.cmd)}</span>`);
+  } else {
+    a.status = "thinking"; a.bubble = ""; a.log.unshift({ t: now(), text: `✗ denied: ${a.approval?.cmd}` });
+    pushFeed("warn", `<b>You denied</b> ${esc(a.name)}'s request — re-planning`);
+  }
+  a.approval = null;
+  renderAll();
+});
+$("#scrim").addEventListener("click", closeDrawer);
+$("#pick-btn").addEventListener("click", () => { buildPicker(); $("#picker").classList.add("open"); });
+$("#picker-close").addEventListener("click", () => $("#picker").classList.remove("open"));
+$("#picker").addEventListener("click", e => { if (e.target.id === "picker") $("#picker").classList.remove("open"); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { closeDrawer(); $("#picker").classList.remove("open"); } });
+function setSide(open) {
+  $("#layout").classList.toggle("side-open", open);
+  $("#side-btn").classList.toggle("on", open);
+  store.set("af-side", open ? "1" : "0");
+  requestAnimationFrame(() => drawWire(true));
+}
+$("#side-btn").addEventListener("click", () => setSide(!$("#layout").classList.contains("side-open")));
+$("#side-close").addEventListener("click", () => setSide(false));
+
+function toggleBreaker(id) {
+  const acc = accById(id);
+  acc.on = !acc.on;
+  const n = state.agents.filter(a => a.account === id && a.room !== "pods").length + state.bosses.filter(b => b.account === id).length;
+  pushFeed(acc.on ? "info" : "warn", acc.on ? `<b>Breaker closed</b> — ${esc(acc.label)} back on the grid, ${n} agents wake up` : `<b>Breaker opened</b> — ${esc(acc.label)} off, ${n} agents doze off`);
+  renderAll();
+}
+
+/* ============ demo simulation ============ */
+function antennaPulse() { const a = $("#antenna"); a.classList.remove("pulse"); void a.offsetWidth; a.classList.add("pulse"); }
+const bestAccount = () => state.accounts.filter(a => a.on && a.meters[0].rem > 20).sort((a, b) => b.meters[0].rem - a.meters[0].rem)[0];
+const freeRooms = () => ROOMS.filter(r => state.agents.filter(a => a.room === r.id).length < SLOTS).map(r => r.id);
+
+function complete(a) {
+  a.status = "done"; a.progress = 100; a.doneAt = now();
+  a.log.unshift({ t: now(), text: "✓ task complete" });
+  state.done++;
+  const b = bossById(a.boss);
+  b?.plan.forEach(s => { if (s.agent === a.id) s.done = true; });
+  pushFeed("done", `<b>${esc(a.name)}</b> finished “${esc(a.task)}” for ${esc(b?.name || "")}`);
+  const to = NEXT_STOP[a.role] === "hq" ? a.boss : NEXT_STOP[a.role];
+  if (to && to !== a.room) {
+    setTimeout(() => flyPacket(a.room, to, a.role === "dev" ? "PR → LAB" : a.role === "test" ? "REPORT → BOSS" : "NOTES → DEV", colorOf(a)), 300);
+    pushFeed("handoff", `<b>Handoff</b> ${esc(a.name)} → ${to === "lab" ? "Test Lab" : bossById(to) ? esc(bossById(to).name) : "Dev Floor 1"}`);
+  }
+}
+
+function assign(b, a, task, fromPods) {
+  Object.assign(a, { task, status: "working", progress: 0, tokens: 0, tools: 0, startedAt: now(), bubble: "Read CLAUDE.md", doneAt: null, boss: b.id });
+  a.log = [{ t: now(), text: `▸ ${b.name}: ${task}` }];
+  b.say = `${a.name} — take “${task}”.`;
+  b.plan.push({ text: task, agent: a.id });
+  while (b.plan.length > 6 && b.plan.some(s => s.done)) b.plan.splice(b.plan.findIndex(s => s.done), 1);
+  antennaPulse();
+  flyPacket(b.id, a.room, fromPods ? "WAKE UP" : "TASK", b.team);
+  pushFeed("dispatch", `<b>${esc(b.name)} → ${esc(a.name)}</b> “${esc(task)}”${fromPods ? " (woken from pod)" : ""}`);
+}
+
+function staff(b) {
+  if (!b.queue.length) return;
+  const rooms = freeRooms();
+  if (!rooms.length) return;
+  const sleeper = state.agents.find(a => a.room === "pods" && powered(a) && accById(a.account).meters[0].rem > 15);
+  const room = pick(rooms);
+  if (sleeper) { moveAgent(sleeper, room); assign(b, sleeper, b.queue.shift(), true); return; }
+  const acc = bestAccount();
+  if (!acc || state.agents.length >= 26) return;
+  const used = new Set(state.agents.map(a => a.name));
+  const name = pick(NAMES.filter(n => !used.has(n))) || "Agent";
+  const a = addAgent({ id: `${name.toLowerCase()}-${now() % 1e5}`, name, boss: b.id, room, account: acc.id, model: pick(MODEL_FOR[acc.provider]), status: "working", task: "" });
+  if (a) { assign(b, a, b.queue.shift(), false); pushFeed("info", `<b>New agent ${esc(name)}</b> spun up on ${esc(acc.label)} (most charge left)`); }
+}
+
+function demoTick() {
+  const used = {};
+  const add = (acc, t) => used[acc] = (used[acc] || 0) + t;
+  for (const a of [...state.agents]) {
+    if (a.room === "pods") continue;
+    if (a.status === "error" && now() - a.errorAt > 9 * SEC) { a.status = "working"; a.bubble = "Edit tests/checkout.spec.ts"; pushFeed("info", `<b>${esc(a.name)}</b> patched the failing test, re-running`); }
+    if (!isActive(a)) continue;
+    if (a.status === "thinking") { if (Math.random() < .35) a.status = "working"; }
+    else if (Math.random() < .06) a.status = "thinking";
+    const t = Math.round(rand(80, 380));
+    a.tokens += t; add(a.account, t);
+    if (a.status !== "working") continue;
+    a.progress = Math.min(100, a.progress + rand(.5, 2.3));
+    if (Math.random() < .5) {
+      const tool = pick(TOOLS[a.role] || TOOLS.dev);
+      a.bubble = tool; a.tools++; a.log.unshift({ t: now(), text: tool }); a.log.length = Math.min(a.log.length, 14);
+      const f = tool.split(" ")[1];
+      if (f && f.includes("/") && !a.files.includes(f)) a.files.push(f);
+    }
+    if (a.role === "test" && Math.random() < .02) {
+      a.status = "error"; a.errorAt = now(); a.bubble = `✗ ${Math.ceil(rand(1, 4))} tests failed`;
+      pushFeed("error", `<b>${esc(a.name)}</b> ${esc(a.bubble.slice(2))} in Test Lab`);
+    } else if (a.role === "dev" && Math.random() < .005 && !state.agents.some(x => x.status === "waiting")) {
+      a.status = "waiting"; a.approval = pick(APPROVALS);
+      pushFeed("warn", `<b>${esc(a.name)}</b> needs approval: <span class="mono">${esc(a.approval.cmd)}</span>`);
+    }
+    if (a.progress >= 100) complete(a);
+  }
+  for (const b of state.bosses) {
+    if (!isActive(b)) continue;
+    b.tokens += Math.round(rand(60, 240)); add(b.account, 150);
+    if (Math.random() < .3) { const tool = pick(["Read fleet status", "TaskList", "SendMessage team", "Plan next wave", "Read PR summary"]); b.tools++; b.log.unshift({ t: now(), text: tool }); b.log.length = Math.min(b.log.length, 14); }
+  }
+  // finished agents: next task from their boss, or off to the pods
+  for (const a of [...state.agents]) {
+    if (a.room === "pods" || a.status !== "done" || now() - a.doneAt < 6 * SEC) continue;
+    const b = bossById(a.boss);
+    if (b && b.queue.length && powered(a) && Math.random() < .6) assign(b, a, b.queue.shift(), false);
+    else {
+      const from = a.room;
+      moveAgent(a, "pods"); a.status = "idle"; a.task = ""; a.bubble = ""; a.log.unshift({ t: now(), text: "☾ went to sleep pod" });
+      flyPacket(from, "pods", "→ POD", colorOf(a));
+      pushFeed("pods", `<b>${esc(a.name)}</b> docked in a sleep pod`);
+    }
+  }
+  for (const b of state.bosses) if (b.queue.length && Math.random() < .07) staff(b);
+  for (const b of state.bosses) if (b.queue.length < 2 && Math.random() < .06) {
+    const t = pick((TASK_POOL[b.id] || TASK_POOL["boss-1"]).filter(x => !b.queue.includes(x)));
+    if (t) { b.queue.push(t); pushFeed("info", `<b>${esc(b.name)}</b> queued “${esc(t)}”`); }
+  }
+  const pods = state.agents.filter(a => a.room === "pods");
+  if (pods.length > 7 && Math.random() < .05) { const a = pods[0]; state.agents = state.agents.filter(x => x !== a); pushFeed("pods", `<b>${esc(a.name)}</b> shut down (pods full)`); }
+
+  for (const acc of state.accounts) {
+    const t = used[acc.id] || 0;
+    acc.draw = acc.draw * .7 + t * (MIN / TICK) * .3;
+    acc.hist.push(acc.draw); if (acc.hist.length > 60) acc.hist.shift();
+    for (const m of acc.meters) {
+      m.rem = Math.max(0, m.rem - t / m.cap * 100);
+      if (m.resetAt <= now()) { m.rem = 100; m.resetAt = now() + (m.key === "session" ? 5 * HR : 7 * DAY); pushFeed("info", `<b>${esc(acc.label)}</b> ${esc(m.label)} reset — fully charged`); }
+    }
+    if (acc.meters[0].rem < 20 && !acc.warned) { acc.warned = true; pushFeed("warn", `<b>${esc(acc.label)}</b> below 20% — bosses stop routing new work here`); }
+  }
+  renderAll();
+}
+
+/* ============ public API for the backend phase ============ */
+let demoTimer = null;
+const AgentFarm = {
+  state,
+  apply(evt) {
+    switch (evt.type) {
+      case "agent.upsert": {
+        const cur = state.agents.find(a => a.id === evt.agent.id);
+        if (!cur) { addAgent(evt.agent); break; }
+        const room = evt.agent.room;
+        Object.assign(cur, { ...evt.agent, room: cur.room, slot: cur.slot });
+        if (room && room !== cur.room) moveAgent(cur, room);
+        break;
+      }
+      case "agent.remove": state.agents = state.agents.filter(a => a.id !== evt.id); break;
+      case "boss.upsert": {
+        const b = bossById(evt.boss.id);
+        if (b) Object.assign(b, evt.boss);
+        else state.bosses.push({ team: TEAM_COLORS[state.bosses.length % TEAM_COLORS.length], status: "working", plan: [], queue: [], log: [], files: [], tokens: 0, tools: 0, startedAt: now(), account: mainAcc().id, say: "", ...evt.boss });
+        break;
+      }
+      case "boss.remove": state.bosses = state.bosses.filter(b => b.id !== evt.id); break;
+      case "account.update": {
+        const a = accById(evt.account.id);
+        if (a) Object.assign(a, evt.account); else { state.accounts.push({ hist: [], draw: 0, on: true, ...evt.account }); buildAccounts(); }
+        const x = accById(evt.account.id);
+        if (evt.account.draw != null) { x.hist.push(x.draw); if (x.hist.length > 60) x.hist.shift(); }
+        break;
+      }
+      case "feed": pushFeed(evt.kind || "info", esc(evt.text)); break;
+      case "handoff": flyPacket(evt.from, evt.to, evt.label || "→", PHEX[accById(evt.account)?.provider]); break;
+    }
+    renderAll();
+  },
+  connect(url = "/events") {
+    clearInterval(demoTimer);
+    const m = $("#mode"); m.textContent = "LIVE"; m.classList.add("live");
+    const es = new EventSource(url);
+    es.onmessage = e => { try { this.apply(JSON.parse(e.data)); } catch (err) { console.warn("bad event", err); } };
+    es.onerror = () => { m.textContent = "RECONNECTING…"; m.classList.remove("live"); };
+    es.onopen = () => { m.textContent = "LIVE"; m.classList.add("live"); };
+    return es;
+  },
+};
+window.AgentFarm = AgentFarm;
+
+/* ============ boot ============ */
+buildSky();
+buildCity();
+buildAccounts();
+[
+  ["dispatch", "<b>Checkout Boss</b> split “Ship Checkout v2” into 11 tasks"],
+  ["dispatch", "<b>Search Boss</b> split “Search Revamp” into 5 tasks"],
+  ["handoff", "<b>Handoff</b> Scout → Dev Floor 1: payment-flow notes"],
+  ["error", "<b>Spec</b> 2 tests failed in Test Lab"],
+  ["warn", "<b>Bolt</b> needs approval: <span class=\"mono\">npm install stripe@^17</span>"],
+  ["pods", "<b>Vex, Mochi, Pip</b> resting in sleep pods"],
+].forEach(([k, h]) => pushFeed(k, h));
+for (const acc of state.accounts) {
+  const n = state.agents.filter(a => a.account === acc.id && isActive(a)).length + state.bosses.filter(b => b.account === acc.id).length;
+  acc.draw = n * 13e3;
+  acc.hist = Array.from({ length: 40 }, () => acc.draw * rand(.6, 1.2));
+}
+if (store.get("af-side", "0") === "1" || new URLSearchParams(location.search).has("side")) setSide(true);
+if (new URLSearchParams(location.search).has("pick")) { buildPicker(); $("#picker").classList.add("open"); }
+renderAll();
+requestAnimationFrame(() => drawWire(true));
+document.fonts?.ready.then(() => drawWire(true));
+new ResizeObserver(() => drawWire(true)).observe($("#layout"));
+window.addEventListener("scroll", () => drawWire(), { passive: true });
+setInterval(renderClock, 1000);
+
+if (new URLSearchParams(location.search).has("live")) AgentFarm.connect();
+else demoTimer = setInterval(demoTick, TICK);
+})();
+</script>
+</body>
+</html>

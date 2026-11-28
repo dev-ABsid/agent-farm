@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Room Designs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#070914; --text:#e7eaff; --muted:#8a92c2; --dim:#4b5384; --line:#1d2350;
+  --dev:#4cc9ff; --ok:#34e0a8; --warn:#ffb547;
+  --font:"Space Grotesk",system-ui,sans-serif; --fun:"Fredoka","Space Grotesk",sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);padding:28px 24px 48px}
+h1{font-family:var(--fun);font-weight:600;font-size:22px;letter-spacing:.02em}
+.lede{color:var(--muted);font-size:13px;margin:6px 0 22px;max-width:760px;line-height:1.5}
+.sky{border-radius:18px;padding:26px 22px;background:linear-gradient(180deg,#04060f 0%,#0a0d28 30%,#0d1130 70%,#0b0e29 100%);filter:brightness(.92) saturate(.9)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:34px 26px}
+.opt h2{font-family:var(--fun);font-size:15px;font-weight:600;margin-bottom:3px}
+.opt p{color:var(--muted);font-size:12px;line-height:1.45;margin-bottom:12px;min-height:34px}
+.tag{display:inline-block;font-family:var(--mono);font-size:10px;padding:1px 7px;border-radius:6px;background:#1b2150;color:#aeb7f0;margin-right:6px;vertical-align:2px}
+
+/* shared room shell */
+.room{--racc:var(--dev);position:relative;height:270px;border-radius:16px 16px 12px 12px;padding:30px 10px 10px;overflow:hidden}
+.plaque{position:absolute;top:-1px;left:14px;display:flex;align-items:center;gap:7px;padding:4px 11px 4px 9px;border-radius:0 0 10px 10px;
+  font-size:12px;font-weight:600;color:color-mix(in srgb,var(--racc) 70%,white);background:#121736;border:1px solid color-mix(in srgb,var(--racc) 40%,transparent);border-top:0;z-index:3}
+.plaque i{width:7px;height:7px;border-radius:50%;background:var(--racc);box-shadow:0 0 8px var(--racc)}
+.occ{position:absolute;top:8px;right:12px;font-family:var(--mono);font-size:10px;color:var(--muted);z-index:3}
+.slots{position:relative;z-index:2;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:1fr 1fr;height:100%;gap:2px 6px}
+.slot{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.art{width:58px}
+.art svg{display:block;width:100%;height:auto;overflow:visible}
+.nm{font-size:11px;font-weight:600;margin-top:2px;display:flex;align-items:center;gap:4px}
+.nm b{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+.acc{font-family:var(--mono);font-size:8.5px;color:color-mix(in srgb,var(--c) 80%,white);opacity:.8;letter-spacing:.04em}
+.bub{position:absolute;top:4px;font-family:var(--mono);font-size:8.5px;padding:2px 6px;border-radius:7px;background:#e9ecff;color:#141836;white-space:nowrap;max-width:94%;overflow:hidden;text-overflow:ellipsis}
+.bub.done{background:var(--ok);color:#06231a}
+.free{font-family:var(--mono);font-size:9.5px;color:#5e679b;letter-spacing:.1em}
+
+/* ───────── A · Frosted glass ───────── */
+.A{background:linear-gradient(180deg,rgba(26,32,72,.72),rgba(12,15,38,.82));border:1px solid color-mix(in srgb,var(--racc) 28%,transparent);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 40px rgba(76,201,255,.05),0 18px 40px -26px rgba(0,0,0,.8);backdrop-filter:blur(6px)}
+.A::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 60% at 50% 0%,color-mix(in srgb,var(--racc) 10%,transparent),transparent 70%);pointer-events:none}
+.A .free{opacity:.7}
+
+/* ───────── B · Tiled floor (back wall + soft checker floor) ───────── */
+.B{background:#0c1030;border:1px solid color-mix(in srgb,var(--racc) 26%,#232a5a)}
+.B::before{content:"";position:absolute;left:0;right:0;top:0;height:30%;background:linear-gradient(180deg,#151a42,#11153a);border-bottom:2px solid #1e2556}
+.B::after{content:"";position:absolute;left:0;right:0;bottom:0;top:30%;
+  background:repeating-conic-gradient(rgba(140,160,255,.045) 0 25%,transparent 0 50%) 0 0/34px 34px;
+  -webkit-mask:linear-gradient(180deg,rgba(0,0,0,.35),#000 60%);mask:linear-gradient(180deg,rgba(0,0,0,.35),#000 60%)}
+
+/* ───────── C · Workshop desks ───────── */
+.C{background:radial-gradient(120% 90% at 50% 100%,#10143a,#090c22);border:1px solid color-mix(in srgb,var(--racc) 26%,#232a5a)}
+.C .slot::after{content:"";position:absolute;bottom:40%;left:50%;width:74%;height:16px;transform:translateX(-50%);border-radius:5px 5px 3px 3px;
+  background:linear-gradient(180deg,#232a5c,#171c45);box-shadow:0 6px 10px -6px #000,inset 0 1px 0 rgba(255,255,255,.08);z-index:-1}
+.C .slot::before{content:"";position:absolute;bottom:calc(40% + 16px);left:calc(50% + 14px);width:16px;height:12px;border-radius:2px;background:#1a2050;border:1px solid #2c3470;z-index:-1}
+.C .slot.has::before{background:color-mix(in srgb,var(--racc) 35%,#1a2050);box-shadow:0 0 8px color-mix(in srgb,var(--racc) 40%,transparent)}
+.C .slots{padding-top:4px}
+
+/* ───────── D · Blueprint dot grid ───────── */
+.D{background:radial-gradient(circle,rgba(140,170,255,.13) 1px,transparent 1.4px) 0 0/16px 16px,linear-gradient(180deg,#0b0f2c,#080b20);
+  border:1px solid color-mix(in srgb,var(--racc) 30%,transparent)}
+.D::before{content:"";position:absolute;inset:8px;border:1px dashed rgba(140,170,255,.12);border-radius:10px;pointer-events:none}
+.D .slot::after{content:"";position:absolute;inset:8% 10%;border:1px solid rgba(140,170,255,.08);border-radius:8px;z-index:-1}
+
+/* ───────── E · Cozy lamp pools ───────── */
+.E{background:linear-gradient(180deg,#0d1031,#080a1f);border:1px solid color-mix(in srgb,var(--racc) 22%,#20264f);
+  box-shadow:inset 0 0 60px rgba(0,0,0,.55)}
+.E .slot::after{content:"";position:absolute;left:50%;bottom:8%;width:70%;height:30%;transform:translateX(-50%);border-radius:50%;
+  background:radial-gradient(closest-side,rgba(120,140,220,.07),transparent);z-index:-1}
+.E .slot.has::after{background:radial-gradient(closest-side,color-mix(in srgb,var(--c) 22%,transparent),transparent);height:36%}
+.E::before{content:"";position:absolute;left:12%;right:12%;top:0;height:3px;border-radius:0 0 4px 4px;background:color-mix(in srgb,var(--racc) 35%,transparent);box-shadow:0 0 18px 4px color-mix(in srgb,var(--racc) 12%,transparent)}
+
+.note{margin-top:28px;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<h1>Room designs · 5 options without stripes</h1>
+<p class="lede">Each card is the same <b>Development</b> room with 3 working agents, 1 finished agent and free slots, shown on the farm's current night sky and brightness. Tell me the letter you like (or mix, e.g. “B floor + E lamps”) and I'll apply it to every room.</p>
+<div class="sky"><div class="grid" id="grid"></div></div>
+<p class="note">Served from <code>ui/room-designs.html</code> — design sheet only, not part of the live farm.</p>
+
+<script src="characters.js"></script>
+<script>
+const OPTS = [
+  ["A", "Frosted glass", "Flat translucent panel with a soft inner light from the top edge. Cleanest, most minimal.", "calm · minimal"],
+  ["B", "Tiled floor", "A back wall band plus a very faint checker floor that fades in toward the front, so the room reads as a space with depth.", "depth · room-like"],
+  ["C", "Workshop desks", "Each slot is a small desk with a monitor; the monitor lights up in the room colour when someone is working there.", "playful · busy rooms read instantly"],
+  ["D", "Blueprint dots", "Faint dot-grid floor (graph paper) with dashed slot outlines — technical, tidy, very quiet.", "technical · tidy"],
+  ["E", "Cozy lamp pools", "Dark room with a ceiling light strip; each agent stands in a soft pool of light in their account colour, empty spots are dim.", "moody · highlights who is working"],
+];
+const AGENTS = [
+  { id: "pixel", name: "Pixel", acc: "CURSOR", c: "#5aa9ff", st: "working", bub: "Write checkout.ts" },
+  { id: "atlas", name: "Atlas", acc: "CLAUDE IR", c: "#ff8a5c", st: "thinking", bub: "Read rates.ts" },
+  { id: "bolt",  name: "Bolt",  acc: "AGY", c: "#b58cff", st: "working", bub: "$ npm test" },
+  { id: "juno",  name: "Juno",  acc: "MIRAI", c: "#34e0a8", st: "done", bub: "done ✓" },
+];
+const slotHTML = (a) => a
+  ? `<div class="slot has" style="--c:${a.c}"><span class="bub${a.st === "done" ? " done" : ""}">${a.bub}</span>
+       <div class="art">${window.AFChars ? AFChars.workerSVG(a.id, a.st, { species: "lantern", color: a.c, role: "dev" }) : ""}</div>
+       <div class="nm"><b style="background:${a.st === "done" ? "var(--ok)" : a.c}"></b>${a.name}</div><div class="acc">${a.acc}</div></div>`
+  : `<div class="slot"><span class="free">free</span></div>`;
+const room = (k) => `<div class="room ${k}"><div class="plaque"><i></i>&lt;/&gt; Development</div><div class="occ">4/8</div>
+  <div class="slots">${[0,1,2,3,4,5,6,7].map(i => slotHTML(AGENTS[i])).join("")}</div></div>`;
+document.getElementById("grid").innerHTML = OPTS.map(([k, t, d, tag]) =>
+  `<div class="opt"><h2>${k} · ${t}</h2><p><span class="tag">${tag}</span>${d}</p>${room(k)}</div>`).join("");
+</script>
+</body>
+</html>

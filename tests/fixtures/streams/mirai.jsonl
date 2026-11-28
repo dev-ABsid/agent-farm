@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a2211f-5cfc-7542-a249-98ebf6d979ec"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"the meeting may begin"}}
+{"type":"turn.completed","usage":{"input_tokens":0,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0}}
