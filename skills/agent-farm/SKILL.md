@@ -1,0 +1,132 @@
+---
+name: agent-farm
+description: Use Agent Farm, the local multi-agent dashboard on localhost:4800 (repo ~/agent-farm, CLI `farm`). Use when the user says "agent farm", "farm", "open the farm", "show the board", "who's working / who needs me", "how much quota is left", "launch an agent on <model/account>", "farm run", "start a meeting", or wants work handed to other models or accounts (other Claude or GPT accounts, Antigravity, Cursor, Muse) and watched on the board. Starts farmd if needed, gives a compact status, launches runs and hosts meetings.
+---
+
+# Agent Farm
+
+Agent Farm is the user's own local daemon (`farmd`, Node 22, repo `~/agent-farm`) plus a cartoon-city UI.
+
+- **Board:** `http://localhost:4800/?live`. Without `?live` the page shows demo data.
+- **Data sources:** Claude Code HTTP hooks from both Claude profiles, transcript tails for tokens, and the stdout of the agents it launches.
+- **Quotas:** comes from `clausona` plus per-provider readers.
+- **CLI:** `farm` (`~/.local/bin/farm` pins its own node, so it works without nvm on PATH).
+
+Scripts: `~/.claude/skills/agent-farm/scripts/`. Scratch files go in a temp folder such as `${TMPDIR:-/tmp}/agent-farm/`.
+
+## 1. Make sure it's up, then report
+
+```bash
+S=~/.claude/skills/agent-farm/scripts
+$S/ensure-farmd.sh                         # reuse :4800 or start it detached (log: ~/.agent-farm/farmd.log)
+"$(grep -oE '"/[^"]*/bin/node"' ~/.local/bin/farm | tr -d '"')" $S/status.mjs   # add --all for idle subagents
+```
+
+`status.mjs` prints bosses, who is waiting on the user, busy subagents and runs, account quota (5-hour and weekly % used, reset time) and open meetings. Relay what matters. Lead with anything **waiting on you**, then low quota. Give the board link. Never paste raw `/state` JSON into the chat.
+
+## 2. Hand work to another model or account (`farm run`)
+
+```bash
+farm run --seat sonnet-ir --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--label X] [--wait]
+farm run --provider claude --account claude:ir --model claude-sonnet-5-5 --prompt "…" --wait
+farm run --provider gpt --account gpt:default --model gpt-6.1-terra --prompt "…" --mode text --wait
+farm runs        ·   farm cancel <runId>
+```
+
+- **Seats** (`curl -s localhost:4800/api/seats`) include:
+
+  | Seat | Model |
+  |---|---|
+  | `sonnet`, `opus`, `haiku` | Claude, `claude:default` |
+  | `sonnet-ir` | Claude, second profile |
+  | `gpt-luna`, `gpt-terra`, `gpt-sol` | GPT, `gpt:default` |
+  | `gpt-ir-*` | GPT, second account |
+  | `hydrogen`, `flash` | Antigravity AGY |
+  | `hydrogen2`, `flash2` | Antigravity AGY2 |
+  | `deepseek`, `deepseek-low` | Cursor |
+  | `terra`, `luna`, `sol` | Mirai (API gateway) |
+  | `muse` | Meta Muse (web agent, research only) |
+
+  Mirai is text-only.
+- **Who picks the team:** the user chooses models and accounts. If they name an account, pass `--account` explicitly. Check its quota in `status.mjs` first and warn if it is low.
+- **Modes:** `--mode tools` (the default) lets the agent edit files in `cwd`. Use `--mode text` for reviews and questions.
+- **Effort:** `--effort low|medium|high|xhigh|max`. Claude gets `--effort`, GPT/Codex `model_reasoning_effort`; for
+  Antigravity and Cursor the farm switches to the model's effort variant (`gemini-4-hydrogen-high`,
+  `deepseek-v41-flash-1017-max`; max steps down to xhigh/high). A model without effort variants is refused with what it offers.
+- **Effort via the raw CLIs** (only when you need flags `farm run` doesn't expose):
+  - Claude: `env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_CHILD_SESSION CLAUDE_CONFIG_DIR=<profile dir> claude -p "<prompt>" --model … --effort high --permission-mode acceptEdits --allowedTools "…"`. Put the prompt **before** `--allowedTools`, or the flag swallows it. Allow `Bash(node:*)` and put node on PATH so test commands aren't blocked.
+  - Codex: `codex exec -m gpt-6.1-terra -c model_reasoning_effort=medium -s workspace-write -C <repo>`. Its sandbox cannot bind sockets, so run HTTP tests yourself afterwards.
+- **Brief properly:** give builders a task file with what they own (files), the fixes, the tests and the definition of done, and ask for a short handoff note. Parallel builders must own separate files.
+- **Verify:** review the diff and run the tests yourself before reporting success.
+
+## 3. Host a meeting (it runs itself and ends in one document)
+
+The user brings a problem and picks the agents; they argue freely, read the code, run tests, and the meeting ends in
+**one document**: `<cwd>/.farm/meetings/<id>/outcome.md`. You (the boss) only draft that document when asked.
+
+```json
+{ "title": "…", "outcome": "fix | solution | plan | decision",
+  "agenda": "problem, success criteria, constraints (e.g. keep tests small)",
+  "evidenceFiles": ["src/…"],                      // pointers: participants read the repo themselves
+  "participants": [{ "alias": "haiku", "role": "simplicity" }, { "alias": "deepseek-low", "role": "edge cases" }],
+  "testers": ["haiku"],                             // tool-capable seats only (not mirai/muse)
+  "rounds": [40], "checkpointEvery": 10,           // chat messages only; tests/notes don't count
+  "fallbackDrafter": "sonnet-ir",                   // default; false = wait for the boss
+  "draftTimeoutMs": 600000, "maxRevisions": 3, "cwd": "/abs/project" }
+```
+
+```bash
+farm meeting start meeting.json
+farm meeting watch <id> --after <seq>     # run in the background; returns at each digest
+farm meeting propose <id> <document.md>   # answer a DRAFT NEEDED digest (v1 and every revision)
+farm meeting say|hold|resume|end <id> …   ·   farm meeting show <id> [--last N]   ·   farm meeting list
+```
+
+Flow (automatic): first takes → open discussion (participants read the repo **read-only** in a sandbox, request
+`[[test: …]]`, end a message with `[ready]` when converged) → all ready or budget used → final positions →
+**DRAFT NEEDED** digest → you write the document (Outcome · Why with #refs and test results · Alternatives rejected ·
+Risks/open questions · for a fix: the change and how it is verified) and `propose` it → everyone votes AGREE/OBJECT →
+objections come back as a new DRAFT NEEDED (address each one) → after `maxRevisions` it finalizes with dissent recorded.
+If you don't answer before the deadline, the fallback drafter writes it. A failed vote turn counts as **no vote**, not dissent.
+
+- Testers run in a `git worktree` (current uncommitted state, no ignored files like `.env`) inside a bwrap sandbox with a
+  4 GB memory cap; they appear in the **Testing Lab**. The worktree is removed when the meeting ends.
+- Prompts are a light charter (no word limits); only runaway output over ~3,000 words is cut.
+- Laptop suspend freezes meetings; turns that fail across a suspend show as failed/no vote.
+
+### Muse (Meta's muse.ai web agent)
+
+- Seat/provider `muse`: research and small tasks, **text-only** (it can't see local files; never a tester).
+  `farm run --provider muse --mode text --prompt "…" --wait`.
+- Each request uses its own Muse side chat ("Agent Farm · <label>"), archived afterwards.
+- Login lives in `~/.config/muse-cli/cookies.txt` (copied from Firefox, profile in `~/.config/mozilla/firefox`). On
+  "muse login expired", ask the user to sign in at muse.ai in Firefox, then re-export the `muse.ai` cookies from that
+  profile's `cookies.sqlite` (only `muse.ai` rows, file mode 600).
+- Its VM sleeps when idle (gateway 502); the wrapper wakes it and retries once.
+- Usage (weekly % + token pack) comes from the muse.ai settings server action; its id is `usageAction` on the `muse`
+  entry in `~/.agent-farm/accounts.json`. When the card says "usage action changed", ask the user to open Settings in
+  muse.ai with the network tab open and copy the `next-action` header of the POST to `/settings`.
+- Muse sees the user's Muse Mail/tasks and sends everything to Meta: never route confidential or regulated data to it.
+- **Coding in Muse's VM:** `farm run --provider muse --mode tools --task X.md --timeoutMs 1800000 --wait` packs the
+  project (tracked + untracked, no ignored files, no `.env*`/keys/`node_modules`, ≤ 2 MB per file, ≤ 25 MB archive),
+  uploads it to `/home/hatch/agent-farm-jobs/<run>` on Muse's VM, Muse edits and runs the tests there, and the farm
+  downloads `result.patch` + `summary.md` to `<cwd>/.farm/muse-runs/<run>/` and checks it applies. **Never applied
+  automatically**: review it, then `git apply <patch>`. Projects under `codeDenyPaths` (list them on the `muse` entry in `accounts.json`)
+  are refused. Code goes to Meta: only use it on projects the user has cleared for that.
+
+## 4. Hooks, usage, restart
+
+- `farm hooks status|install|uninstall [account]` manages hooks in every clausona Claude profile (e.g. `~/.claude` and a second `CLAUDE_CONFIG_DIR`).
+- `curl -s -X POST -H 'content-type: application/json' localhost:4800/api/usage/refresh -d '{}'` forces a quota refresh. The normal interval is 5 minutes.
+- Turn an account off or on: `POST /api/accounts/<id>/enabled {"enabled":false}`.
+- **Restart only with** `$S/safe-restart.sh`. Runs and meetings live in farmd's memory, so it refuses while any are active. Claude sessions are unaffected by a restart: their hooks just fail fast meanwhile.
+- UI edits (`ui/index.html`) are live on the next page load without a restart. Server code changes need a restart.
+
+## Gotchas
+
+- **Hook endpoint rule:** `/hooks/*` rejects any request with an `Origin` header or a non-JSON body. This blocks web pages from planting fake agents. To test with curl, send `-H 'content-type: application/json'` and no Origin header.
+- A new session appears at its first prompt, not at start. HTTP `SessionStart` hooks never fire.
+- **Ports:** for a throwaway test instance use `FARM_HOME=/tmp/agent-farm-test/home FARM_PORT=4820`, with `{"accounts":[]}` in its `accounts.json` so it doesn't poll every provider.
+- `node` is not on PATH in plain shells. Use `farm`, or the node path from `~/.local/bin/farm`.
+- Tests: `cd ~/agent-farm && <node> --no-warnings --test 'tests/**/*.test.ts'`.
+- No git commits or pushes in `~/agent-farm` unless the user asks.

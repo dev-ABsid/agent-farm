@@ -131,6 +131,15 @@ node --no-warnings --test 'tests/**/*.test.ts'
 
 UI changes apply on the next page load. Server changes need a restart of `farmd`.
 
+## Claude Code skill
+
+`skills/agent-farm/` is a Claude Code skill that starts farmd if needed, reports a compact status, launches runs and
+hosts meetings from chat. Install it with:
+
+```bash
+cp -r skills/agent-farm ~/.claude/skills/
+```
+
 ## Uninstall
 
 ```bash
