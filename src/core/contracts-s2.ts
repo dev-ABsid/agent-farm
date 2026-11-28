@@ -7,6 +7,15 @@ export type RunProvider = 'claude' | 'agy' | 'agy2' | 'cursor' | 'mirai' | 'gpt'
 
 export type RunPhase = 'starting' | 'working' | 'waiting' | 'stalled' | 'spinning';
 
+export type RunMode = 'text' | 'read' | 'tools';
+
+/** Filesystem/resource confinement for a run. Everything outside `writable` (and the provider's config dirs) is read-only. */
+export interface SandboxSpec {
+  writable: string[];                // absolute dirs the run may write (e.g. the meeting worktree); [] = fully read-only
+  memoryMax?: string;                // systemd MemoryMax, e.g. "4G"
+  runtimeMaxSec?: number;            // systemd RuntimeMaxSec
+}
+
 export interface RunRetrySpec {
   max: number;
   fallbackSeats?: string[];
@@ -19,7 +28,8 @@ export interface RunSpec {
   prompt: string;                    // ≤ 100 KB (reject larger)
   cwd: string;                       // absolute, must exist
   accountId: string;                 // "claude:default" | "claude:ir" | "agy:1" | "agy:2" | "cursor" | "mirai" | "gpt:default"
-  mode: 'text' | 'tools';            // text = NO tools at all (meeting participants); tools = may edit/run inside cwd (builders, testers)
+  mode: RunMode;                     // text = no tools · read = read-only tools in cwd (meeting participants) · tools = may edit/run (builders, testers)
+  sandbox?: SandboxSpec;             // run inside bwrap (+ systemd-run limits); the runner adds the provider's own config dirs as writable
   claudeConfigDir?: string;          // CLAUDE_CONFIG_DIR for claude runs (from the account registry)
   codexHome?: string;                // CODEX_HOME for gpt runs (from the account registry)
   appendSystemFile?: string;         // claude: --append-system-prompt-file
@@ -117,11 +127,18 @@ export type CreateRunner = (opts: {
 
 export interface Seat { id: string; name: string; provider: RunProvider; model: string; accountId: string; role?: string }
 
+export type MeetingOutcome = 'solution' | 'fix' | 'plan' | 'decision';
+
 export interface MeetingConfig {
   id: string;
   title: string;
   agenda: string;                    // problem, success criteria, questions (≤ 4 KB)
-  evidence: string;                  // selected snippets (≤ 12 KB; engine truncates)
+  evidence: string;                  // optional host notes/snippets (≤ 12 KB); participants read the repo themselves
+  evidenceFiles?: string[];          // paths (relative to cwd) participants should start from — pointers, not pasted content
+  outcome?: MeetingOutcome;          // what the final document is (default 'plan')
+  fallbackDrafter?: Seat;            // drafts the document when the boss doesn't answer a draft request in time
+  draftTimeoutMs?: number;           // default 600 000
+  maxRevisions?: number;             // plan versions before finalizing with dissent (default 3)
   participants: Seat[];              // 2..6
   testers: Seat[];                   // 0..3 (tool-capable, low-end)
   rounds: number[];                  // message limits per round, default [60, 120]
@@ -132,7 +149,8 @@ export interface MeetingConfig {
   testTimeoutMs: number;             // default 600 000
 }
 
-export type MeetingState = 'setup' | 'blind' | 'open' | 'on_hold' | 'limit' | 'wrapping' | 'wrapped' | 'signoff' | 'finalized' | 'ended';
+// drafting = waiting for the boss (or the fallback drafter) to write/revise the outcome document.
+export type MeetingState = 'setup' | 'blind' | 'open' | 'on_hold' | 'limit' | 'wrapping' | 'wrapped' | 'drafting' | 'signoff' | 'finalized' | 'ended';
 
 export interface MeetingMessage {
   seq: number;                       // monotonic per meeting
@@ -151,11 +169,23 @@ export interface SeatStatus { id: string; state: SeatState; detail?: string; sin
 
 export interface Digest {
   seq: number;                       // digest sequence (monotonic per meeting, persisted)
-  reason: 'checkpoint' | 'hold' | 'limit' | 'test' | 'final' | 'error' | 'signoff';   // signoff = all votes for the current plan version are in
+  reason: 'checkpoint' | 'hold' | 'limit' | 'test' | 'final' | 'error' | 'signoff' | 'draft';   // signoff = all votes in; draft = the boss must write/revise the document
+  draft?: DraftRequest;              // present when reason === 'draft'
   state: MeetingState; round: number; counted: number; limit: number;
   summary: string;                   // rolling summary (≤ 800 tokens)
   recent: MeetingMessage[];          // last 6 persisted messages
   testsPending: string[];
+}
+
+/** Everything the drafter needs; the boss answers with a `propose` command. */
+export interface DraftRequest {
+  version: number;                   // version the draft will become
+  outcome: MeetingOutcome;
+  finals: { seat: string; text: string }[];          // each participant's final position
+  tests: { seq: number; tester: string; request: string; result: string }[];
+  objections: { seat: string; note: string }[];      // from the previous version's votes ([] for v1)
+  previous?: string;                 // previous version's text when revising
+  deadline: number;                  // epoch ms; after this the fallback drafter writes it
 }
 
 export interface MeetingSnapshot {
@@ -167,7 +197,10 @@ export interface MeetingSnapshot {
   summary: string;
   lastDigestSeq: number;
   /** Current proposed plan + votes on it (sign-off phase). */
-  plan?: { version: number; text: string; votes: { seat: string; vote: 'agree' | 'object'; note: string }[]; finalized: boolean };
+  plan?: { version: number; text: string; votes: { seat: string; vote: 'agree' | 'object'; note: string }[]; finalized: boolean;
+    author?: 'host' | string;        // 'host' or the fallback drafter seat id
+    dissent?: { seat: string; note: string }[] };   // standing objections when finalized without unanimity
+  draft?: DraftRequest;              // set while state === 'drafting'
 }
 
 export type MeetingCommand =
@@ -187,8 +220,10 @@ export type MeetingEvent =
   | { type: 'digest'; meetingId: string; digest: Digest };
 
 /** How the engine runs one turn — implemented by the boss on top of the Runner. */
+export type TurnRole = 'participant' | 'tester' | 'summarizer' | 'drafter';
+
 export interface TurnRunner {
-  run(seat: Seat, prompt: string, opts: { mode: 'text' | 'tools'; cwd: string; timeoutMs: number; onUpdate: (u: StreamUpdate) => void }):
+  run(seat: Seat, prompt: string, opts: { mode: RunMode; role: TurnRole; meetingId: string; cwd: string; timeoutMs: number; sandbox?: SandboxSpec; onUpdate: (u: StreamUpdate) => void }):
     { done: Promise<{ ok: boolean; text: string; error?: string; tokens?: TokenCounts }>; cancel: () => void };
 }
 
@@ -200,6 +235,8 @@ export interface MeetingPrompts {
   summarize(prev: string, newMessages: MeetingMessage[]): string;   // run by the cheapest seat or a dedicated summarizer
   final(cfg: MeetingConfig, seat: Seat, ctx: { summary: string; recent: MeetingMessage[] }): string;
   signoff(cfg: MeetingConfig, seat: Seat, ctx: { plan: string; version: number; summary: string; recent: MeetingMessage[] }): string;
+  /** Fallback drafter: write (or revise) the outcome document from the request. */
+  draft(cfg: MeetingConfig, seat: Seat, ctx: { request: DraftRequest; summary: string }): string;
 }
 
 export interface MeetingEngine {
