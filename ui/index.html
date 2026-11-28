@@ -953,10 +953,24 @@ function shouldBeInPods(b) {
   else b.asleepSince = (b.lastActive || now()) + 2 * MIN;
   return now() - b.asleepSince >= 2 * MIN;
 }
+// Up to BOSS_ROOM_KEEP live bosses stay in the room however long they idle; beyond that the oldest-idle retire first.
+const BOSS_ROOM_KEEP = 2;
+function bossesForPods() {
+  const eligible = state.bosses.filter(shouldBeInPods);
+  const docked = new Set(eligible.filter(b => b.ended));   // closed sessions always dock
+  let inRoom = state.bosses.length - docked.size;
+  for (const b of eligible.filter(b => !b.ended).sort((x, y) => (x.asleepSince || 0) - (y.asleepSince || 0))) {
+    if (inRoom <= BOSS_ROOM_KEEP) break;
+    docked.add(b);
+    inRoom--;
+  }
+  return docked;
+}
 function syncBossPods() {
   let changed = false;
+  const docked = bossesForPods();
   for (const b of state.bosses) {
-    const wantPods = shouldBeInPods(b);
+    const wantPods = docked.has(b);
     if (wantPods && b.room !== "pods") {
       const startPt = bossCenter(b.id);
       b.room = "pods";
