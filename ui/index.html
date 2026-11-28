@@ -35,7 +35,7 @@
   --line:rgba(140,160,255,.13);
   --line-2:rgba(140,160,255,.24);
   --text:#e8ecff; --muted:#8b94bb; --dim:#566089;
-  --claude:#ff8a5c; --codex:#34e0a8; --cursor:#7fb0ff; --agy:#b98cff; --mirai:#2fd6c3; --gpt:#9be15d;
+  --claude:#ff8a5c; --codex:#34e0a8; --cursor:#7fb0ff; --agy:#b98cff; --mirai:#2fd6c3; --gpt:#9be15d; --muse:#ff7ab6;
   --use5h:#b38cff; --useWk:#34e0a8; --use80:#ffb547; --use90:#ff4f6d;  /* usage colors: same for every account */
   --boss:#ffcf5a; --dev:#4cc9ff; --lab:#ff5cc8; --res:#c3a6ff; --pod:#9f8cff; --meet:#ffd27a;
   --ok:#34e0a8; --warn:#ffb547; --bad:#ff4f6d; --think:#b38cff; --idle:#566089;
@@ -637,6 +637,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .msg.user .bd{background:rgba(127,176,255,.08);border-color:rgba(127,176,255,.3)}
 .msg .mention{color:var(--boss);font-weight:600}
 .msg .tchip{display:inline-block;font-family:var(--mono);font-size:11px;padding:1px 6px;border-radius:6px;background:rgba(255,92,200,.12);border:1px solid rgba(255,92,200,.35);color:#ffb3e6}
+.msg.test-request .bd{background:#172435;border-color:rgba(104,190,255,.55)} .ready-badge{font-size:10px;color:var(--ok);border:1px solid currentColor;border-radius:5px;padding:0 4px} .dissent{white-space:pre-wrap;color:var(--bad);margin-top:8px}
 .msg.test-result .bd{font-family:var(--mono);font-size:11px;background:#0b0f22} .msg.pass .bd{border-color:rgba(52,224,168,.55)} .msg.fail .bd,.msg.err .bd{border-color:rgba(255,79,109,.55)}
 .msg.final .bd{border-color:rgba(179,140,255,.5);background:rgba(179,140,255,.07)}
 .plan-group{display:flex;flex-direction:column;gap:4px;border:1.5px solid rgba(255,207,90,.6);border-radius:12px;background:rgba(255,207,90,.06);padding:10px 12px}
@@ -852,7 +853,7 @@ const bossTitle = (b, maxLen = 0) => {
   const raw = cleanTaskText(b.title, "") || (b.sessionId ? `Chat ${b.sessionId.slice(0, 4)}` : b.name);
   return maxLen > 0 && raw.length > maxLen ? raw.slice(0, maxLen - 1) + "…" : raw;
 };
-const PCOLOR = { claude: "var(--claude)", codex: "var(--codex)", cursor: "var(--cursor)", agy: "var(--agy)", mirai: "var(--mirai)", gpt: "var(--gpt)" };
+const PCOLOR = { claude: "var(--claude)", codex: "var(--codex)", cursor: "var(--cursor)", agy: "var(--agy)", mirai: "var(--mirai)", gpt: "var(--gpt)", muse: "var(--muse)" };
 const PHEX = { claude: "#ff8a5c", codex: "#34e0a8", cursor: "#7fb0ff", agy: "#b98cff", mirai: "#2fd6c3", gpt: "#9be15d" };
 const STATUS_LABEL = { working: "Working", thinking: "Thinking", waiting: "Needs you", error: "Failing", done: "Done", idle: "Asleep", delegating: "Delegating" };
 const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
@@ -2443,14 +2444,14 @@ const AgentFarm = {
     on("meeting.created", d => { meetingsLive.set(d.meetingId, { config: { id: d.meetingId, title: d.title, participants: d.participants, testers: d.testers }, state: "setup", round: 1, counted: 0, limit: 0, seats: {}, messages: [] });
       pushFeed("meet", `<b>Meeting</b> “${esc(d.title)}” opened with ${d.participants.map(p => esc(p.name)).join(", ")}`); if (!chatId || TERMINAL.has(meetingsLive.get(chatId)?.state)) chatId = d.meetingId; });
     on("meeting.message", d => { const mm = meetingsLive.get(d.meetingId); if (!mm) return; if (!mm.messages.some(x => x.seq === d.message.seq)) mm.messages.push(d.message);
-      if (d.message.kind === "plan") { const v = Number(d.message.meta?.version) || ((mm.plan?.version || 0) + 1); mm.plan = { version: v, text: d.message.text, votes: [], finalized: false }; }
+      if (d.message.kind === "plan") { const v = Number(d.message.meta?.version) || ((mm.plan?.version || 0) + 1); mm.plan = { version: v, text: d.message.text, votes: [], finalized: false, author: d.message.meta?.author || d.message.from }; }
       else if (d.message.kind === "vote") { const v = Number(d.message.meta?.version) || mm.plan?.version || 1; const vote = d.message.meta?.vote === "agree" ? "agree" : "object";
         if (mm.plan && mm.plan.version === v) { const idx = mm.plan.votes.findIndex(x => x.seat === d.message.from); const rec = { seat: d.message.from, vote, note: d.message.text || "" }; if (idx >= 0) mm.plan.votes[idx] = rec; else mm.plan.votes.push(rec); } }
       const st = mm.seats[d.message.from]; if (st) { st.state = "idle"; st.draft = ""; } });
     on("meeting.state", d => { const mm = meetingsLive.get(d.meetingId); if (!mm) return; Object.assign(mm, { state: d.state, round: d.round, counted: d.counted, limit: d.limit, holdReason: d.holdReason });
-      if (d.state === "finalized" && mm.plan) mm.plan.finalized = true;
+      if (d.state === "finalized" && mm.plan) { mm.plan.finalized = true; mm.plan.dissent = mm.plan.votes.filter(v => v.vote === "object").map(v => ({ seat: v.seat, note: v.note })); }
       if (d.state === "limit") pushFeed("warn", `<b>Meeting</b> “${esc(mm.config.title)}” reached its round ${esc(d.round)} limit — on hold for the boss`); });
-    on("meeting.digest", () => {});
+    on("meeting.digest", d => { const mm = meetingsLive.get(d.meetingId); if (mm && d.digest?.draft) mm.draft = d.digest.draft; });
     es.addEventListener("meeting.seat", e => { try { const d = JSON.parse(e.data); const mm = meetingsLive.get(d.meetingId); if (!mm) return; mm.seats[d.seat.id] = d.seat; renderChat(); renderMeetingLive(); } catch {} });
     es.addEventListener("resync", async () => { cursor = await load(); });
     es.onerror = () => setMode("RECONNECTING…", false);
@@ -2723,15 +2724,16 @@ function renderChat() {
   const planVer = m.plan?.version ?? [...m.messages].reverse().find(x => x.kind === "plan")?.meta?.version ?? 1;
   const agreedN = m.plan ? m.plan.votes.filter(v => v.vote === "agree").length : 0;
   const nextS = nextSpeaker(m);
-  const holdKey = `${m.state}:${m.holdReason || ""}:${planVer}:${agreedN}:${m.config.participants.length}:${esc(m.round)}:${esc(m.counted)}:${esc(m.limit)}:${nextS.kind}:${nextS.id || ""}`;
+  const holdKey = `${m.state}:${m.holdReason || ""}:${planVer}:${agreedN}:${m.config.participants.length}:${esc(m.round)}:${esc(m.counted)}:${esc(m.limit)}:${nextS.kind}:${nextS.id || ""}:${JSON.stringify(m.draft || null)}:${JSON.stringify(m.plan?.dissent || [])}`;
   if (holdKey !== chatUI.holdKey) {
     chatUI.holdKey = holdKey;
     const nextTxt = nextS.id ? ` · ${nextS.kind}: <b>@${esc(nextS.id)}</b>` : "";
     $("#chat-hold").innerHTML = m.state === "on_hold" ? `<div class="hold-banner">⏸ Round ${esc(m.round)} · held: waiting for host${m.holdReason ? " — " + esc(m.holdReason) : ""} · ${esc(m.counted)}/${esc(m.limit)} msgs</div>`
       : m.state === "limit" ? `<div class="hold-banner">⏸ Round ${esc(m.round)} · held: waiting for host — limit reached (${esc(m.counted)}/${esc(m.limit)} msgs)</div>`
       : m.state === "blind" || m.state === "open" ? `<div class="phase-banner">Round <b>${esc(m.round)}</b> · <b>${m.state}</b> · ${esc(m.counted)}/${esc(m.limit)} msgs${m.state === "blind" ? " · next: open round" : nextTxt}</div>`
+      : m.state === "drafting" ? `<div class="hold-banner">Drafting the document · waiting for ${esc(m.config.fallbackDrafter ? `boss or ${m.config.fallbackDrafter.name}` : "boss")} · due ${esc(m.draft?.deadline ? new Date(m.draft.deadline).toLocaleTimeString() : "unknown")}${m.draft?.version > 1 && m.draft.objections?.length ? `<div>Objections being addressed: ${m.draft.objections.map(o => `@${esc(o.seat)}: ${esc(o.note)}`).join(" · ")}</div>` : ""}</div>`
       : m.state === "signoff" ? `<div class="hold-banner">Waiting for votes on plan v${esc(planVer)} — ${agreedN}/${m.config.participants.length} agreed</div>`
-      : m.state === "finalized" ? `<div class="hold-banner ok"><span>✓ Plan v${esc(planVer)} agreed by all participants</span><button class="btn ok" id="copy-plan-btn" type="button">Copy plan</button></div>` : "";
+      : m.state === "finalized" ? `<div class="hold-banner ok"><span>✓ Final document v${esc(planVer)}</span><button class="btn ok" id="copy-plan-btn" type="button">Copy plan</button></div>` : "";
   }
   const act = [];
   if (m.state === "open" || m.state === "blind") act.push(["hold", "⏸ Hold"]);
@@ -2854,10 +2856,10 @@ function renderChat() {
       const expanded = collapsible && view.expanded.has(msg.seq);
       const cls = `plan-group${collapsible ? " collapsible" : ""}${expanded ? " expanded" : ""}`;
       const btn = collapsible ? `<button class="msg-more" type="button" data-toggle-seq="${esc(msg.seq)}" data-more="view full plan">${expanded ? "view less" : "view full plan"}</button>` : "";
-      const el = makeNode(`<div class="${cls}"><div class="plan-hd"><span>📋 Plan v${esc(v)}</span><small>#${esc(msg.seq)} · ${hhmmss(msg.ts)}</small></div><div class="plan-text">${esc(msg.text)}</div>${btn}<div class="plan-tally"></div><div class="plan-votes"></div></div>`);
+      const el = makeNode(`<div class="${cls}"><div class="plan-hd"><span>📋 Outcome v${esc(v)} · ${esc(m.config.outcome || "plan")} · by ${esc(m.plan?.version === v ? (m.plan.author || msg.from) : (msg.meta?.author || msg.from))}</span><small>#${esc(msg.seq)} · ${esc(hhmmss(msg.ts))}</small></div><div class="plan-text">${esc(msg.text)}</div>${btn}<div class="plan-tally"></div><div class="plan-votes"></div><div class="dissent"></div></div>`);
       const votesEl = $(".plan-votes", el);
       view.msgEls.set(msg.seq, el);
-      view.planEls.set(v, { el, votesEl, tallyEl: $(".plan-tally", el), tallyKey: "" });
+      view.planEls.set(v, { el, votesEl, tallyEl: $(".plan-tally", el), dissentEl: $(".dissent", el), tallyKey: "" });
       insertMsgNode(el); fresh.push(el);
       view.lastFrom = msg.from; view.sameCount = 0;
       newCount++;
@@ -2876,14 +2878,14 @@ function renderChat() {
     if (msg.from === view.lastFrom) view.sameCount++;
     else { view.lastFrom = msg.from; view.sameCount = 0; }
     const res = msg.kind === "test.result" ? (/^RESULT:\s*PASS/i.test(msg.text) ? " pass" : /^RESULT:\s*FAIL/i.test(msg.text) ? " fail" : " err") : "";
-    const cls = `${msg.from === "host" ? "host" : msg.from === "user" ? "user" : ""}${msg.kind === "test.result" ? " test-result" : ""}${msg.kind === "final" ? " final" : ""}${res}`;
+    const cls = `${msg.from === "host" ? "host" : msg.from === "user" ? "user" : ""}${msg.kind === "test.result" ? " test-result" : msg.kind === "test.request" ? " test-request" : ""}${msg.kind === "final" ? " final" : ""}${res}`;
     const tag = msg.kind === "test.request" ? "🧪 test request" : msg.kind === "test.result" ? "🧪 test result" : msg.kind === "final" ? "final position" : "";
     const collapsible = isLongText(msg.text || "", 180, 3);
     const expanded = collapsible && view.expanded.has(msg.seq);
     const bdCls = `bd${collapsible ? " collapsible" : ""}${expanded ? " expanded" : ""}`;
     const btn = collapsible ? `<button class="msg-more" type="button" data-toggle-seq="${esc(msg.seq)}" data-more="view more">${expanded ? "view less" : "view more"}</button>` : "";
     const el = makeNode(`<div class="msg ${cls}" style="--c:${colorOf2(m, msg.from)}"><div class="av">${avatarSVG(m, msg.from, "done")}</div><div>
-      <div class="hd"><b>${esc(nameOf(m, msg.from))}</b><span>#${esc(msg.seq)}</span>${msg.to ? `<span>→ @${esc(msg.to)}</span>` : ""}${tag ? `<span>${tag}</span>` : ""}<span>${hhmmss(msg.ts)}</span></div>
+      <div class="hd"><b>${esc(nameOf(m, msg.from))}</b>${msg.meta?.ready === true ? `<span class="ready-badge">ready</span>` : ""}<span>#${esc(msg.seq)}</span>${msg.to ? `<span>→ @${esc(msg.to)}</span>` : ""}${tag ? `<span>${tag}</span>` : ""}<span>${esc(hhmmss(msg.ts))}</span></div>
       <div class="${bdCls}"><div class="bd-text">${richText(m, msg.text)}</div>${btn}</div></div></div>`);
     view.msgEls.set(msg.seq, el);
     insertMsgNode(el); fresh.push(el);
@@ -2892,6 +2894,9 @@ function renderChat() {
   if (animate && fresh.length === 1) fadeIn(fresh[0]);
   // live vote tally on each plan card: AGREE / OBJECT counts + who hasn't voted yet
   for (const [v, pe] of view.planEls) {
+    const final = m.plan?.version === v && m.plan.finalized;
+    pe.el.querySelector(".plan-hd span").textContent = `${final ? "📋 Final document" : "📋 Outcome"} v${v} · ${m.config.outcome || "plan"} · by ${m.plan?.version === v ? (m.plan.author || "host") : (m.messages.find(x => x.kind === "plan" && Number(x.meta?.version) === v)?.from || "host")}`;
+    pe.dissentEl.innerHTML = final && m.plan.dissent?.length ? `<b>Dissent</b>${m.plan.dissent.map(d => `<div>@${esc(d.seat)}: ${esc(d.note)}</div>`).join("")}` : "";
     const latest = new Map();
     for (const x of m.messages) if (x.kind === "vote" && (Number(x.meta?.version) || view.lastPlanV) === v) latest.set(x.from, x.meta?.vote === "agree" ? "agree" : "object");
     const ag = [...latest.values()].filter(x => x === "agree").length, ob = latest.size - ag;

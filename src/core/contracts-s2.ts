@@ -3,7 +3,7 @@ import type { TokenCounts } from './types.ts';
 
 // ═════════ Module S2-A · runs: launch external CLI agents and parse their streams (builder: AGY) ═════════
 
-export type RunProvider = 'claude' | 'agy' | 'agy2' | 'cursor' | 'mirai' | 'gpt';
+export type RunProvider = 'claude' | 'agy' | 'agy2' | 'cursor' | 'mirai' | 'gpt' | 'muse';
 
 export type RunPhase = 'starting' | 'working' | 'waiting' | 'stalled' | 'spinning';
 
@@ -197,7 +197,7 @@ export interface MeetingSnapshot {
   summary: string;
   lastDigestSeq: number;
   /** Current proposed plan + votes on it (sign-off phase). */
-  plan?: { version: number; text: string; votes: { seat: string; vote: 'agree' | 'object'; note: string }[]; finalized: boolean;
+  plan?: { version: number; text: string; votes: { seat: string; vote: 'agree' | 'object' | 'none'; note: string }[]; finalized: boolean;   // none = the vote turn failed (not an objection)
     author?: 'host' | string;        // 'host' or the fallback drafter seat id
     dissent?: { seat: string; note: string }[] };   // standing objections when finalized without unanimity
   draft?: DraftRequest;              // set while state === 'drafting'

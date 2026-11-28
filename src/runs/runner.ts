@@ -4,6 +4,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { buildArgv as defaultBuildArgv } from './argv.ts';
 import { parseStreamLine as defaultParse } from './parse.ts';
+import { sandboxAvailable, wrapSandbox } from './sandbox.ts';
 import type {
   CreateRunner,
   RunPhase,
@@ -538,9 +539,24 @@ export const createRunner: CreateRunner = ({
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(cmd, args, {
+      const childEnv = buildChildEnv(process.env, env);
+      let spawnCmd = cmd;
+      let spawnArgs = args;
+      if (spec.sandbox) {
+        if (!sandboxAvailable()) {
+          throw new Error('sandbox requested but bwrap/systemd-run not found');
+        }
+        ({ cmd: spawnCmd, args: spawnArgs } = wrapSandbox(cmd, args, {
+          sandbox: spec.sandbox,
+          cwd: spec.cwd,
+          provider: spec.provider,
+          env: childEnv,
+          home,
+        }));
+      }
+      child = spawn(spawnCmd, spawnArgs, {
         cwd: spec.cwd,
-        env: buildChildEnv(process.env, env),
+        env: childEnv,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

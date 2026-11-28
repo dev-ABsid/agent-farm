@@ -25,7 +25,8 @@ import { resolveSeats } from './runs/seats.ts';
 import { createMeetingEngine } from './meeting/engine.ts';
 import { prompts } from './meeting/prompts.ts';
 import { createTurnRunner } from './meeting/turn-runner.ts';
-import { refreshScratch } from './meeting/worktree.ts';
+import { resetWorktree, removeWorktree } from './meeting/worktree.ts';
+import { renderOutcome } from './meeting/outcome.ts';
 import { createApi } from './api.ts';
 import type { AccountRecord, AgentEvent, AgentRecord, FarmMessage } from './core/types.ts';
 import type { BuildArgv, MeetingConfig } from './core/contracts-s2.ts';
@@ -203,7 +204,7 @@ export async function main() {
     },
   });
   runner.onUpdate((run, u) => {
-    if (run.id.startsWith('mtg-')) return;               // meeting turns live in the meeting room, not as city agents
+    if (run.id.startsWith('mtg-') && run.spec.room !== 'lab') return;   // meeting chat turns live in the meeting room; testers show in the Testing Lab
     const now = Date.now();
     const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
     if (next) publish(store.commitAgent(next));
@@ -214,7 +215,7 @@ export async function main() {
   const textSandbox = join(HOME, 'sandbox-empty'); mkdirSync(textSandbox, { recursive: true });
   const turnRunner = createTurnRunner(runner, {
     claudeDirs: () => claudeDirs, codexHomes, textSandbox,
-    beforeTools: (cwd) => { const cfg = meetingCwds.get(cwd); if (cfg) refreshScratch(cfg.cwd, cwd); },
+    beforeTools: async (cwd) => { const cfg = meetingCwds.get(cwd); if (cfg && cfg.testCwd !== cfg.cwd) await resetWorktree(cfg.cwd, cwd); },
     onFinished: (accountId, _provider, t) => addMetered(accountId, t.in + t.out),
   });
   const meetingCwds = new Map<string, MeetingConfig>();    // tester scratch dir → meeting config
@@ -225,29 +226,21 @@ export async function main() {
     else if (ev.type === 'message') publish(store.commitMessage('meeting.message', { meetingId: ev.meetingId, message: ev.message }));
     else if (ev.type === 'state') {
       publish(store.commitMessage('meeting.state', ev));
-      if (ev.state === 'finalized') {
-        const snap = engine.get(ev.meetingId);
-        if (snap?.plan) {
-          const planDir = join(snap.config.cwd, '.farm', 'meetings', snap.config.id);
-          const planPath = join(planDir, 'plan.md');
-          const votesList = snap.plan.votes.map((v) => `${v.seat} (${v.vote.toUpperCase()})`).join(', ');
-          const header = [
-            `# ${snap.config.title}`,
-            `Date: ${new Date().toISOString()}`,
-            `Version: v${snap.plan.version}`,
-            `Votes: ${votesList}`,
-            '',
-            '---',
-            '',
-          ].join('\n');
-          try {
-            mkdirSync(planDir, { recursive: true });
-            writeFileSync(planPath, header + snap.plan.text, 'utf8');
-            publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized · plan v${snap.plan.version} saved to ${planPath}` }));
-          } catch (err) {
-            publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized (failed to write ${planPath}: ${(err as Error).message})` }));
-          }
+      const snap = engine.get(ev.meetingId);
+      if (ev.state === 'finalized' && snap?.plan) {
+        const dir = join(snap.config.cwd, '.farm', 'meetings', snap.config.id);
+        const file = join(dir, 'outcome.md');
+        try {
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(file, renderOutcome(snap, new Date()), 'utf8');
+          publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized · ${snap.config.outcome ?? 'plan'} v${snap.plan.version} saved to ${file}` }));
+        } catch (err) {
+          publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized (failed to write ${file}: ${(err as Error).message})` }));
         }
+      }
+      if ((ev.state === 'finalized' || ev.state === 'ended') && snap && snap.config.testCwd !== snap.config.cwd) {
+        meetingCwds.delete(snap.config.testCwd);
+        removeWorktree(snap.config.cwd, snap.config.testCwd).catch((err) => console.warn(`[meeting ${snap.config.id}] worktree cleanup failed: ${(err as Error).message}`));
       }
     }
     else if (ev.type === 'digest') publish(store.commitMessage('meeting.digest', { meetingId: ev.meetingId, digest: ev.digest }));

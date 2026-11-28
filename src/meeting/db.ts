@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   Digest,
+  DraftRequest,
   MeetingConfig,
   MeetingMessage,
   MeetingState,
@@ -36,6 +37,7 @@ export interface MeetingRow {
   consecutiveFailures: number;
   pendingHost: PendingHostMsg[];
   seats: SeatStatus[];
+  draft?: DraftRequest;
   createdAt: number;
   updatedAt: number;
 }
@@ -57,6 +59,7 @@ export interface MeetingDb {
   getMessages(meetingId: string): MeetingMessage[];
   getRecentMessages(meetingId: string, limit: number): MeetingMessage[];
   getCountedMessagesSinceSeq(meetingId: string, afterSeq: number): MeetingMessage[];
+  getSummarySourceSince(meetingId: string, afterSeq: number): MeetingMessage[];
   insertDigest(meetingId: string, digest: Omit<Digest, 'seq'>, ts: number): Digest;
   getDigestAfter(meetingId: string, afterSeq: number): Digest | undefined;
   getCommandResult(meetingId: string, clientId: string): CommandResult | undefined;
@@ -85,6 +88,7 @@ interface RawMeetingRow {
   consecutive_failures: number | bigint;
   pending_host_json: string;
   seats_json: string;
+  draft_json: string | null;
   created_at: number | bigint;
   updated_at: number | bigint;
 }
@@ -110,7 +114,7 @@ const ACTIVE_SEAT_STATES = new Set<SeatStatus['state']>([
 ]);
 
 function mapMeetingRow(raw: RawMeetingRow): MeetingRow {
-  return {
+  const row: MeetingRow = {
     id: raw.id,
     title: raw.title,
     config: JSON.parse(raw.config_json) as MeetingConfig,
@@ -134,6 +138,8 @@ function mapMeetingRow(raw: RawMeetingRow): MeetingRow {
     createdAt: Number(raw.created_at),
     updatedAt: Number(raw.updated_at),
   };
+  if (raw.draft_json) row.draft = JSON.parse(raw.draft_json) as DraftRequest;
+  return row;
 }
 
 function mapMessageRow(raw: RawMessageRow): MeetingMessage {
@@ -218,20 +224,25 @@ export function openMeetingDb(dbPath: string): MeetingDb {
     );
   `);
 
+  const meetingCols = db.prepare('PRAGMA table_info(meetings)').all() as Array<{ name: string }>;
+  if (!meetingCols.some((c) => c.name === 'draft_json')) {
+    db.exec('ALTER TABLE meetings ADD COLUMN draft_json TEXT');
+  }
+
   const insertMeetingStmt = db.prepare(`
     INSERT INTO meetings (
       id, title, config_json, state, hold_reason, round, counted, limit_count,
       summary, blind_end_seq, last_summarized_seq, summary_attempted_seq,
       last_checkpoint_bucket, last_digest_seq, last_speaker_id, rr_index,
       tester_rr_index, consecutive_failures, pending_host_json, seats_json,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at, updated_at, draft_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const selectMeetingStmt = db.prepare('SELECT * FROM meetings WHERE id = ?');
   const selectAllMeetingsStmt = db.prepare('SELECT id, title, state FROM meetings ORDER BY created_at ASC, rowid ASC');
   const selectRestartMeetingsStmt = db.prepare(
-    "SELECT * FROM meetings WHERE state IN ('blind', 'open')"
+    "SELECT * FROM meetings WHERE state IN ('blind', 'open', 'on_hold', 'limit', 'wrapping', 'signoff', 'drafting')"
   );
 
   const updateMeetingStmt = db.prepare(`
@@ -240,7 +251,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
       limit_count = ?, summary = ?, blind_end_seq = ?, last_summarized_seq = ?,
       summary_attempted_seq = ?, last_checkpoint_bucket = ?, last_digest_seq = ?,
       last_speaker_id = ?, rr_index = ?, tester_rr_index = ?, consecutive_failures = ?,
-      pending_host_json = ?, seats_json = ?, updated_at = ?
+      pending_host_json = ?, seats_json = ?, updated_at = ?, draft_json = ?
     WHERE id = ?
   `);
 
@@ -256,6 +267,9 @@ export function openMeetingDb(dbPath: string): MeetingDb {
   );
   const selectRecentMsgsStmt = db.prepare(
     'SELECT seq, from_id, kind, text, ts, round, counted, to_id, meta_json FROM meeting_messages WHERE meeting_id = ? ORDER BY seq DESC LIMIT ?'
+  );
+  const selectSummarySourceStmt = db.prepare(
+    "SELECT seq, from_id, kind, text, ts, round, counted, to_id, meta_json FROM meeting_messages WHERE meeting_id = ? AND (counted = 1 OR kind = 'test.result') AND seq > ? ORDER BY seq ASC"
   );
   const selectCountedSinceStmt = db.prepare(
     'SELECT seq, from_id, kind, text, ts, round, counted, to_id, meta_json FROM meeting_messages WHERE meeting_id = ? AND counted = 1 AND seq > ? ORDER BY seq ASC'
@@ -324,6 +338,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
         JSON.stringify(row.seats),
         row.createdAt,
         row.updatedAt,
+        row.draft ? JSON.stringify(row.draft) : null,
       );
     },
 
@@ -358,6 +373,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
         JSON.stringify(row.pendingHost),
         JSON.stringify(row.seats),
         row.updatedAt,
+        row.draft ? JSON.stringify(row.draft) : null,
         row.id,
       );
     },
@@ -367,8 +383,10 @@ export function openMeetingDb(dbPath: string): MeetingDb {
         const rows = selectRestartMeetingsStmt.all() as RawMeetingRow[];
         for (const raw of rows) {
           const row = mapMeetingRow(raw);
-          row.state = 'on_hold';
-          row.holdReason = 'restart';
+          if (row.state === 'blind' || row.state === 'open') {
+            row.state = 'on_hold';
+            row.holdReason = 'restart';
+          }
           row.updatedAt = nowMs;
           row.seats = row.seats.map((s) =>
             ACTIVE_SEAT_STATES.has(s.state)
@@ -379,7 +397,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
             row.title,
             JSON.stringify(row.config),
             row.state,
-            row.holdReason,
+            row.holdReason ?? null,
             row.round,
             row.counted,
             row.limit,
@@ -396,6 +414,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
             JSON.stringify(row.pendingHost),
             JSON.stringify(row.seats),
             row.updatedAt,
+            row.draft ? JSON.stringify(row.draft) : null,
             row.id,
           );
         }
@@ -432,6 +451,11 @@ export function openMeetingDb(dbPath: string): MeetingDb {
 
     getCountedMessagesSinceSeq(meetingId: string, afterSeq: number): MeetingMessage[] {
       const rows = selectCountedSinceStmt.all(meetingId, afterSeq) as RawMessageRow[];
+      return rows.map(mapMessageRow);
+    },
+
+    getSummarySourceSince(meetingId: string, afterSeq: number): MeetingMessage[] {
+      const rows = selectSummarySourceStmt.all(meetingId, afterSeq) as RawMessageRow[];
       return rows.map(mapMessageRow);
     },
 

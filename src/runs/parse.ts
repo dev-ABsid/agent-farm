@@ -391,7 +391,18 @@ function parseMirai(obj: Record<string, unknown>): StreamUpdate[] {
   return [];
 }
 
+/** Lines printed by src/runs/muse-ask.ts. */
+function parseMuse(obj: Record<string, unknown>): StreamUpdate[] {
+  const type = str(obj.type);
+  if (type === 'init') return [{ kind: 'init' }];
+  if (type === 'text') return typeof obj.text === 'string' ? [{ kind: 'text.delta', text: obj.text }] : [];
+  if (type === 'result') return [{ kind: 'result', text: typeof obj.text === 'string' ? obj.text : '' }];
+  if (type === 'error') return [{ kind: 'error', error: str(obj.error) ?? 'error' }];
+  return [];
+}
+
 const PARSERS: Record<RunProvider, (obj: Record<string, unknown>) => StreamUpdate[]> = {
+  muse: parseMuse,
   claude: parseClaude,
   agy: parseAgy,
   agy2: parseAgy,

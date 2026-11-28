@@ -1,9 +1,13 @@
 import type {
+  DraftRequest,
   MeetingConfig,
   MeetingMessage,
   MeetingPrompts,
+  RunMode,
+  SandboxSpec,
   Seat,
   StreamUpdate,
+  TurnRole,
   TurnRunner,
 } from '../../src/core/contracts-s2.ts';
 import type { TokenCounts } from '../../src/core/types.ts';
@@ -30,7 +34,10 @@ export function createFakeClock(start = 1_700_000_000_000): FakeClock {
 export interface TurnCall {
   seat: Seat;
   prompt: string;
-  mode: 'text' | 'tools';
+  mode: RunMode;
+  role: TurnRole;
+  meetingId: string;
+  sandbox?: SandboxSpec;
   cwd: string;
   timeoutMs: number;
   cancelled: boolean;
@@ -150,6 +157,9 @@ export function createFakeRunner(): FakeTurnRunner {
         seat,
         prompt,
         mode: opts.mode,
+        role: opts.role,
+        meetingId: opts.meetingId,
+        sandbox: opts.sandbox,
         cwd: opts.cwd,
         timeoutMs: opts.timeoutMs,
         cancelled: false,
@@ -244,6 +254,7 @@ export interface FakePrompts extends MeetingPrompts {
     recent: MeetingMessage[];
   }>;
   summarizeCalls: Array<{ prev: string; newMessages: MeetingMessage[] }>;
+  draftContexts: Array<{ seatId: string; request: DraftRequest; summary: string }>;
 }
 
 export function createFakePrompts(): FakePrompts {
@@ -251,12 +262,19 @@ export function createFakePrompts(): FakePrompts {
   const finalContexts: FakePrompts['finalContexts'] = [];
   const signoffContexts: FakePrompts['signoffContexts'] = [];
   const summarizeCalls: FakePrompts['summarizeCalls'] = [];
+  const draftContexts: FakePrompts['draftContexts'] = [];
 
   return {
     turnContexts,
     finalContexts,
     signoffContexts,
     summarizeCalls,
+    draftContexts,
+
+    draft(cfg, seat, ctx) {
+      draftContexts.push({ seatId: seat.id, request: ctx.request, summary: ctx.summary });
+      return `draft:${cfg.id}:${seat.id}:v${ctx.request.version}`;
+    },
 
     blind(cfg: MeetingConfig, seat: Seat): string {
       return `blind:${cfg.id}:${seat.id}`;

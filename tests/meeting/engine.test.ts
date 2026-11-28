@@ -62,7 +62,7 @@ describe('S2s seats, addressee, trim, no-tester', () => {
     assert.equal(resolveSeats([{ provider: 'claude', model: 'claude-haiku-5-5', accountId: 'a' }])[0].id, 'claude-haiku-5-5');
   });
 
-  it('softTrim cuts only above 2x the limit and keeps full text in meta', async () => {
+  it('only runaway output (over 2x the safety limit) is cut, full text kept in meta', async () => {
     assert.deepEqual(softTrim('a b c', 2), { text: 'a b c', trimmed: false });
     assert.equal(softTrim('a b c d', 2).trimmed, false);
     assert.deepEqual(softTrim('a b c d e', 2), { text: 'a b c d…', trimmed: true });
@@ -70,7 +70,7 @@ describe('S2s seats, addressee, trim, no-tester', () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const engine = createMeetingEngine({ dbPath: ':memory:', runner, prompts: createFakePrompts(), now: clock.now });
-    const long = Array.from({ length: 400 }, (_, i) => `w${i}`).join(' ');
+    const long = Array.from({ length: 3200 }, (_, i) => `w${i}`).join(' ');
     runner.queueReply('alice', { result: { ok: true, text: long } });
     runner.queueReply('bob', { result: { ok: true, text: 'short' } });
     runner.queueReply('carol', { result: { ok: true, text: 'short' } });
@@ -80,7 +80,7 @@ describe('S2s seats, addressee, trim, no-tester', () => {
     await dOpen.waitStarted;
     const m = engine.get('m1')!.messages.find((x) => x.from === 'alice')!;
     assert.ok(m.text.endsWith('…'));
-    assert.equal(m.text.split(/\s+/).length, 240);
+    assert.equal(m.text.split(/\s+/).length, 3000);
     assert.equal(m.meta?.fullText, long);
     await engine.shutdown();
   });
@@ -122,15 +122,6 @@ describe('S2s seats, addressee, trim, no-tester', () => {
     const notes = engine.get('m1')!.messages.filter((m) => m.kind === 'note' && m.meta?.noTester === true);
     assert.equal(notes.length, 1);
     await engine.shutdown();
-
-    const cfg = makeConfig({ testers: [] });
-    const seat = cfg.participants[0];
-    const ctx = { round: 1, counted: 0, limit: 10, summary: '', recent: [] };
-    assert.match(realPrompts.turn(cfg, seat, ctx), /no testers: do not write \[\[test/);
-    assert.match(realPrompts.blind(cfg, seat), /no testers/);
-    assert.match(realPrompts.turn(makeConfig(), seat, ctx), /Resolve checkable claims/);
-    assert.match(realPrompts.turn(makeConfig(), seat, ctx), /at most 80 words/);
-    assert.match(realPrompts.blind(makeConfig(), seat), /at most 120 words/);
   });
 });
 
@@ -183,7 +174,7 @@ describe('meeting engine', () => {
     await engine.shutdown();
   });
 
-  it('2. round limit 5: counted ends at exactly 5 -> state limit + digest; never exceeds with host say + interrupt', async () => {
+  it('2. round limit 5: counted ends at exactly 5 -> auto wrap -> drafting + draft digest; never exceeds with host say + interrupt', async () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const prompts = createFakePrompts();
@@ -219,13 +210,14 @@ describe('meeting engine', () => {
 
     const limitDigest = await engine.waitDigest('m1', 0, 1000);
     assert.ok(limitDigest);
-    assert.equal(limitDigest.reason, 'limit');
-    assert.equal(limitDigest.state, 'limit');
+    assert.equal(limitDigest.reason, 'draft');
+    assert.equal(limitDigest.state, 'drafting');
     assert.equal(limitDigest.counted, 5);
     assert.equal(limitDigest.limit, 5);
+    assert.equal(limitDigest.draft?.finals.length, 2);
 
     const snap = engine.get('m1')!;
-    assert.equal(snap.state, 'limit');
+    assert.equal(snap.state, 'drafting');
     assert.equal(snap.counted, 5);
     assert.equal(snap.inFlight, 0);
     // Late note from cancelled Bob turn does not count
@@ -234,46 +226,50 @@ describe('meeting engine', () => {
     await engine.shutdown();
   });
 
-  it('3. continue opens round 2 with limit from rounds[1]; third round without limit doubles it', async () => {
+  it('3. on_hold at the limit does not auto-wrap; continue (back-compat) opens round 2 from rounds[1]; resume at the limit wraps', async () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const prompts = createFakePrompts();
     const engine = createMeetingEngine({ dbPath: ':memory:', runner, prompts, now: clock.now });
 
     const two = makeSeats().participants.slice(0, 2);
-    engine.create(makeConfig({ participants: two, testers: [], rounds: [2, 3] }));
+    runner.queueReply('alice', { result: { ok: true, text: 'blind a' } });
+    runner.queueReply('bob', { result: { ok: true, text: 'blind b' } });
+    const dOpen = runner.queueDeferred('alice');
+    engine.create(makeConfig({ participants: two, testers: [], rounds: [3, 5] }));
     engine.command('m1', 'c1', { type: 'start' });
+    await dOpen.waitStarted;
 
-    // Round 1 limit = 2 -> blind has 2 participants so it immediately hits limit
-    await waitFor(() => engine.get('m1')?.state === 'limit');
-    assert.equal(engine.get('m1')?.round, 1);
-    assert.equal(engine.get('m1')?.limit, 2);
+    assert.equal(engine.command('m1', 'hold', { type: 'hold' }).state, 'on_hold');
+    dOpen.resolve({ ok: true, text: 'lands at the limit' });
+    await waitFor(() => engine.get('m1')?.counted === 3);
+    await delay(20);
+    assert.equal(engine.get('m1')?.state, 'on_hold');
 
-    // Pause first turn of round 2
-    const dR2 = runner.queueDeferred('alice');
-    const c2 = engine.command('m1', 'c2', { type: 'continue' });
-    assert.deepEqual(c2, { ok: true, state: 'open' });
+    const dR2 = runner.queueDeferred('bob');
+    assert.deepEqual(engine.command('m1', 'c2', { type: 'continue' }), { ok: true, state: 'open' });
     await dR2.waitStarted;
     assert.equal(engine.get('m1')?.round, 2);
     assert.equal(engine.get('m1')?.counted, 0);
-    assert.equal(engine.get('m1')?.limit, 3);
-
-    // Let round 2 finish to limit=3
-    dR2.resolve({ ok: true, text: 'r2 msg 1' });
-    await waitFor(() => engine.get('m1')?.state === 'limit');
-    assert.equal(engine.get('m1')?.counted, 3);
-
-    // Continue into round 3 without explicit limit -> doubles previous limit (3 * 2 = 6)
-    const dR3 = runner.queueDeferred('bob');
-    const c3 = engine.command('m1', 'c3', { type: 'continue' });
-    assert.deepEqual(c3, { ok: true, state: 'open' });
-    await dR3.waitStarted;
-    assert.equal(engine.get('m1')?.round, 3);
-    assert.equal(engine.get('m1')?.counted, 0);
-    assert.equal(engine.get('m1')?.limit, 6);
-
-    dR3.resolve({ ok: true, text: 'r3 msg 1' });
+    assert.equal(engine.get('m1')?.limit, 5);
+    assert.equal(engine.command('m1', 'c-again', { type: 'continue' }).ok, false);
+    dR2.resolve({ ok: true, text: 'r2 msg' });
     await engine.shutdown();
+
+    const runner2 = createFakeRunner();
+    const engine2 = createMeetingEngine({ dbPath: ':memory:', runner: runner2, prompts, now: clock.now });
+    runner2.queueReply('alice', { result: { ok: true, text: 'blind a' } });
+    runner2.queueReply('bob', { result: { ok: true, text: 'blind b' } });
+    const dHeld = runner2.queueDeferred('alice');
+    engine2.create(makeConfig({ participants: two, testers: [], rounds: [3, 5] }));
+    engine2.command('m1', 's', { type: 'start' });
+    await dHeld.waitStarted;
+    engine2.command('m1', 'h', { type: 'hold' });
+    dHeld.resolve({ ok: true, text: 'lands at the limit' });
+    await waitFor(() => engine2.get('m1')?.counted === 3);
+    assert.equal(engine2.command('m1', 'r', { type: 'resume' }).state, 'wrapping');
+    await waitFor(() => engine2.get('m1')?.state === 'drafting');
+    await engine2.shutdown();
   });
 
   it('4. hold -> no dispatch while on_hold; in-flight turn lands and counts; resume continues', async () => {
@@ -401,7 +397,8 @@ describe('meeting engine', () => {
     assert.equal(reqs.length, 2);
     assert.ok(reqs.every((r) => r.counted === false));
     assert.equal(results.length, 2);
-    assert.ok(results.every((r) => r.counted === true && r.meta?.executed === true));
+    assert.ok(results.every((r) => r.counted === false && r.meta?.executed === true));
+    assert.equal(snap.counted, 3);
     assert.equal(results[0].meta?.command, 'npm test');
     assert.equal(results[0].meta?.exit, 0);
     assert.equal(results[1].meta?.exit, 1);
@@ -452,8 +449,8 @@ describe('meeting engine', () => {
     assert.ok(testDigest);
     assert.equal(testDigest.reason, 'test');
     assert.equal(testDigest.state, 'on_hold');
-    assert.equal(testDigest.counted, 4);
-    assert.ok(engine.get('m1')!.messages.some((m) => m.kind === 'test.result' && m.counted === true));
+    assert.equal(testDigest.counted, 3);
+    assert.ok(engine.get('m1')!.messages.some((m) => m.kind === 'test.result' && m.counted === false));
 
     await engine.shutdown();
   });
@@ -602,11 +599,12 @@ describe('meeting engine', () => {
     const replayFirst = await engine.waitDigest('m1', 0, 10);
     assert.equal(replayFirst?.seq, 1);
 
-    // Wait for limit at 50
+    // The budget at 50 wraps on its own and ends in a draft request
     const limitD = await engine.waitDigest('m1', second.seq, 2000);
     assert.ok(limitD);
     assert.equal(limitD.seq, 3);
-    assert.equal(limitD.reason, 'limit');
+    assert.equal(limitD.reason, 'draft');
+    assert.equal(limitD.state, 'drafting');
     assert.equal(limitD.counted, 50);
 
     assert.deepEqual(
@@ -614,14 +612,14 @@ describe('meeting engine', () => {
       [
         [1, 'checkpoint', 20],
         [2, 'checkpoint', 40],
-        [3, 'limit', 50],
+        [3, 'draft', 50],
       ],
     );
 
     await engine.shutdown();
   });
 
-  it('11. wrap -> finals persisted (not counted) -> wrapped + digest final; end cancels in-flight', async () => {
+  it('11. wrap -> finals persisted (not counted) -> drafting + draft digest; end cancels in-flight', async () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const prompts = createFakePrompts();
@@ -648,11 +646,16 @@ describe('meeting engine', () => {
 
     const finalDigest = await engine.waitDigest('m1', 0, 1000);
     assert.ok(finalDigest);
-    assert.equal(finalDigest.reason, 'final');
-    assert.equal(finalDigest.state, 'wrapped');
+    assert.equal(finalDigest.reason, 'draft');
+    assert.equal(finalDigest.state, 'drafting');
+    assert.deepEqual(finalDigest.draft?.finals, [
+      { seat: 'alice', text: 'STANCE: LRU' },
+      { seat: 'bob', text: 'STANCE: LFU' },
+    ]);
 
     const snap = engine.get('m1')!;
-    assert.equal(snap.state, 'wrapped');
+    assert.equal(snap.state, 'drafting');
+    assert.equal(snap.draft?.version, 1);
     assert.equal(snap.counted, 2); // finals do not count
     const finals = snap.messages.filter((m) => m.kind === 'final');
     assert.equal(finals.length, 2);
@@ -888,61 +891,58 @@ describe('meeting engine', () => {
       return { result: { ok: true, text: `msg from ${call.seat.id}` } };
     });
 
-    // Part 1: Short round limit = 6 (< 10) -> summary runs before limit digest
+    // Part 1: Short round limit = 6 (< 10) -> summary runs before the budget wrap and the draft digest
     engine.create(makeConfig({ participants: two, testers: [], rounds: [6, 12], checkpointEvery: 20 }));
     engine.command('m1', 'start', { type: 'start' });
     const limitD = await engine.waitDigest('m1', 0, 1000);
-    assert.equal(limitD?.reason, 'limit');
+    assert.equal(limitD?.reason, 'draft');
     assert.equal(limitD?.counted, 6);
     assert.equal(limitD?.summary, 'SUMMARY:summarize:6');
 
-    // Part 2: Continue into round 2 (limit 12), pause after 4 messages (>= 3), hold -> summary runs before hold digest
+    // Part 2: second meeting, pause after 4 messages (>= 3), hold -> summary runs before hold digest
+    runner.queueReply('alice', { result: { ok: true, text: 'blind a' } });
+    runner.queueReply('bob', { result: { ok: true, text: 'blind b' } });
     const d1 = runner.queueDeferred('alice');
     const d2 = runner.queueDeferred('bob');
     const d3 = runner.queueDeferred('alice');
-    const d4 = runner.queueDeferred('bob');
-    const d5 = runner.queueDeferred('alice');
-    engine.command('m1', 'cont', { type: 'continue' });
+    engine.create(makeConfig({ id: 'm2', participants: two, testers: [], rounds: [20, 40], checkpointEvery: 50 }));
+    engine.command('m2', 'start', { type: 'start' });
     await d1.waitStarted;
     d1.resolve({ ok: true, text: 'r2-1' });
     await d2.waitStarted;
     d2.resolve({ ok: true, text: 'r2-2' });
     await d3.waitStarted;
-    d3.resolve({ ok: true, text: 'r2-3' });
-    await d4.waitStarted;
-    d4.resolve({ ok: true, text: 'r2-4' });
-    await d5.waitStarted;
 
-    engine.command('m1', 'hold-r2', { type: 'hold', reason: 'review' });
-    const holdD = await engine.waitDigest('m1', limitD!.seq, 1000);
+    engine.command('m2', 'hold-r2', { type: 'hold', reason: 'review' });
+    const holdD = await engine.waitDigest('m2', 0, 1000);
     assert.equal(holdD?.reason, 'hold');
     assert.equal(holdD?.summary, 'SUMMARY:summarize:4');
 
-    // Part 3: Resume, add 3 more messages, then wrap -> summarize runs before prompts.final & final digest
-    d5.resolve({ ok: true, text: 'r2-5-inflight' });
-    await waitFor(() => engine.get('m1')?.counted === 5);
+    // Part 3: in-flight lands, resume, 2 more messages, then wrap -> summarize runs before prompts.final
+    d3.resolve({ ok: true, text: 'r2-5-inflight' });
+    await waitFor(() => engine.get('m2')?.counted === 5);
 
     const d6 = runner.queueDeferred('bob');
     const d7 = runner.queueDeferred('alice');
     const d8 = runner.queueDeferred('bob');
-    engine.command('m1', 'res-r2', { type: 'resume' });
+    engine.command('m2', 'res-r2', { type: 'resume' });
     await d6.waitStarted;
     d6.resolve({ ok: true, text: 'r2-6' });
     await d7.waitStarted;
     d7.resolve({ ok: true, text: 'r2-7' });
     await d8.waitStarted;
 
-    // 3 new counted messages since last summary (5, 6, 7 -> actually 3: r2-5, r2-6, r2-7)
-    engine.command('m1', 'wrap-r2', { type: 'wrap' });
-    const finalD = await engine.waitDigest('m1', holdD!.seq, 1000);
-    assert.equal(finalD?.reason, 'final');
+    const finalsBefore = prompts.finalContexts.length;
+    engine.command('m2', 'wrap-r2', { type: 'wrap' });
+    const finalD = await engine.waitDigest('m2', holdD!.seq, 1000);
+    assert.equal(finalD?.reason, 'draft');
     assert.equal(finalD?.summary, 'SUMMARY:summarize:3');
-    assert.ok(prompts.finalContexts.every((ctx) => ctx.summary === 'SUMMARY:summarize:3'));
+    assert.ok(prompts.finalContexts.slice(finalsBefore).every((ctx) => ctx.summary === 'SUMMARY:summarize:3'));
 
     await engine.shutdown();
   });
 
-  it('review fix 1+2+3+4+5: serialized reentrant command, say/test/blind cannot exceed limit, restart preserves wrapping', async () => {
+  it('review fix 1+2+3+4+5: serialized reentrant command, say/blind cannot exceed limit, tests at the limit still land in the draft request', async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'farm-review-'));
     const dbPath = join(tmpDir, 'meetings.sqlite');
     try {
@@ -958,58 +958,41 @@ describe('meeting engine', () => {
       engine.create(makeConfig({ id: 'm-blind-cap', testers: [], rounds: [1, 10] }));
       engine.command('m-blind-cap', 'start', { type: 'start' });
       const capDigest = await engine.waitDigest('m-blind-cap', 0, 1000);
-      assert.equal(capDigest?.reason, 'limit');
+      assert.equal(capDigest?.reason, 'draft');
       assert.equal(capDigest?.counted, 1);
       const blindSnap = engine.get('m-blind-cap')!;
       assert.equal(blindSnap.counted, 1);
       assert.equal(blindSnap.messages.filter((m) => m.counted).length, 1);
       assert.equal(blindSnap.messages.filter((m) => m.meta?.overLimit === true).length, 2);
 
-      // Defect 2 & 3: limit 5 with in-flight turn + active test cannot exceed 5
+      // limit 5 with an in-flight turn + a running test: say is rejected, the limit wraps, the test still lands in the draft request
       const two = makeSeats().participants.slice(0, 2);
       const testers = makeSeats().testers;
       runner.queueReply('alice', { result: { ok: true, text: 'b1 [[test: npm test]]' } });
       runner.queueReply('bob', { result: { ok: true, text: 'b2' } });
       runner.queueReply('alice', { result: { ok: true, text: 'o1' } });
       runner.queueReply('bob', { result: { ok: true, text: 'o2' } });
-
       const dTest = runner.queueDeferred('t1');
-      // Now counted = 4 (2 blind + 2 open), dTest is running; dispatchOpenTurn sees 4 + 1 pendingTest >= 5 so no turn dispatched
+      const dTurn5 = runner.queueDeferred('alice');
       engine.create(makeConfig({ id: 'm-limit-guard', participants: two, testers, rounds: [5, 10] }));
       engine.command('m-limit-guard', 'start', { type: 'start' });
-      await dTest.waitStarted;
-      await waitFor(() => engine.get('m-limit-guard')?.counted === 4);
+      await Promise.all([dTest.waitStarted, dTurn5.waitStarted]);
+      assert.equal(engine.get('m-limit-guard')?.counted, 4);
+      assert.equal(engine.get('m-limit-guard')?.inFlight, 1);
+      assert.equal(engine.command('m-limit-guard', 'say-queue', { type: 'say', text: 'overbooked' }).ok, false);
 
-      // Host say pushes counted to 5 -> enters limit; second say rejected; late test becomes non-counted note
-      assert.deepEqual(engine.command('m-limit-guard', 'say-5', { type: 'say', text: 'final word' }), {
-        ok: true,
-        state: 'limit',
-      });
+      dTurn5.resolve({ ok: true, text: 'turn 5' });
+      await waitFor(() => engine.get('m-limit-guard')!.messages.filter((m) => m.kind === 'final').length === 2);
+      await delay(20);
+      assert.equal(engine.get('m-limit-guard')?.state, 'wrapping');
       assert.equal(engine.command('m-limit-guard', 'say-6', { type: 'say', text: 'too late' }).ok, false);
 
       dTest.resolve({ ok: true, text: 'RESULT: PASS\nCOMMAND: npm test\nEXIT: 0' });
-      await waitFor(() =>
-        engine.get('m-limit-guard')!.messages.some((m) => m.kind === 'note' && m.meta?.afterLimit === true),
-      );
-      assert.equal(engine.get('m-limit-guard')?.counted, 5);
-
-      // Defect 2b: say without interrupt rejected when counted + inFlight >= limit
-      runner.queueReply('alice', { result: { ok: true, text: 'b1' } });
-      runner.queueReply('bob', { result: { ok: true, text: 'b2' } });
-      runner.queueReply('alice', { result: { ok: true, text: 'o1' } });
-      runner.queueReply('bob', { result: { ok: true, text: 'o2' } });
-      const dTurn5 = runner.queueDeferred('alice');
-      engine.create(makeConfig({ id: 'm-say-slot', participants: two, testers: [], rounds: [5, 10] }));
-      engine.command('m-say-slot', 'start', { type: 'start' });
-      await dTurn5.waitStarted;
-      assert.equal(engine.get('m-say-slot')?.counted, 4);
-      assert.equal(engine.get('m-say-slot')?.inFlight, 1);
-
-      const rejectedSay = engine.command('m-say-slot', 'say-queue', { type: 'say', text: 'overbooked' });
-      assert.equal(rejectedSay.ok, false);
-      dTurn5.resolve({ ok: true, text: 'turn 5' });
-      await waitFor(() => engine.get('m-say-slot')?.state === 'limit');
-      assert.equal(engine.get('m-say-slot')?.counted, 5);
+      await waitFor(() => engine.get('m-limit-guard')?.state === 'drafting');
+      const guarded = engine.get('m-limit-guard')!;
+      assert.equal(guarded.counted, 5);
+      assert.equal(guarded.draft?.tests.length, 1);
+      assert.match(guarded.draft?.tests[0].result ?? '', /RESULT: PASS/);
 
       // Defect 1: reentrant command inside listener does not cause stale dispatch
       runner.queueReply('alice', { result: { ok: true, text: 'b1' } });
@@ -1034,28 +1017,18 @@ describe('meeting engine', () => {
       );
       off();
 
-      // Defect 5: restart moves open/blind to on_hold, but leaves wrapping as wrapping
-      runner.queueReply('alice', { result: { ok: true, text: 'b1' } });
-      runner.queueReply('bob', { result: { ok: true, text: 'b2' } });
-      const dWrapHold = runner.queueDeferred('alice');
-      engine.create(makeConfig({ id: 'm-wrap-restart', participants: two, testers: [], rounds: [10, 20] }));
-      engine.command('m-wrap-restart', 'start', { type: 'start' });
-      await dWrapHold.waitStarted;
-      engine.command('m-wrap-restart', 'wrap', { type: 'wrap' });
-      assert.equal(engine.get('m-wrap-restart')?.state, 'wrapping');
-
       await engine.shutdown();
 
       const engine2 = createMeetingEngine({ dbPath, runner: createFakeRunner(), prompts, now: clock.now });
-      assert.equal(engine2.get('m-wrap-restart')?.state, 'wrapping');
       assert.equal(engine2.get('m-reentrant')?.state, 'on_hold');
+      assert.equal(engine2.get('m-limit-guard')?.state, 'drafting');
       await engine2.shutdown();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it('S2c: propose from limit -> signoff -> all agree -> finalized + digest + snapshot.plan.finalized, and votes/plan do not count toward limits', async () => {
+  it('S2c: propose from drafting -> signoff -> all agree -> finalized (author host) + digest + snapshot.plan.finalized, and votes/plan do not count toward limits', async () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const prompts = createFakePrompts();
@@ -1074,7 +1047,7 @@ describe('meeting engine', () => {
     });
 
     engine.command('m1', 'start', { type: 'start' });
-    await waitFor(() => engine.get('m1')?.state === 'limit');
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
     const beforeDigestSeq = engine.get('m1')!.lastDigestSeq;
 
     // Queue AGREE votes for all 3 participants (testers should NOT be called)
@@ -1102,6 +1075,8 @@ describe('meeting engine', () => {
     assert.equal(snap.plan.version, 1);
     assert.equal(snap.plan.text, 'Use LRU with 5m TTL');
     assert.equal(snap.plan.finalized, true);
+    assert.equal(snap.plan.author, 'host');
+    assert.equal(snap.plan.dissent, undefined);
     assert.equal(snap.plan.votes.length, 3);
     assert.ok(snap.plan.votes.every((v) => v.vote === 'agree'));
 
@@ -1130,7 +1105,7 @@ describe('meeting engine', () => {
     await engine.shutdown();
   });
 
-  it('S2c: objection stays signoff, second propose v2 with late v1 vote -> note, unclear reply & timeout -> object', async () => {
+  it('S2c: objection -> drafting v2 with objections + previous; late v3 vote after propose v4 -> note; unclear reply -> object, timeout -> no vote', async () => {
     const clock = createFakeClock();
     const runner = createFakeRunner();
     const prompts = createFakePrompts();
@@ -1140,9 +1115,9 @@ describe('meeting engine', () => {
     runner.queueReply('bob', { result: { ok: true, text: 'b2' } });
     runner.queueReply('carol', { result: { ok: true, text: 'b3' } });
 
-    engine.create(makeConfig({ rounds: [3, 10] }));
+    engine.create(makeConfig({ rounds: [3, 10], maxRevisions: 5 }));
     engine.command('m1', 'start', { type: 'start' });
-    await waitFor(() => engine.get('m1')?.state === 'limit');
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
     const d0 = engine.get('m1')!.lastDigestSeq;
 
     // v1: alice agrees, bob objects, carol gives unclear reply
@@ -1153,11 +1128,16 @@ describe('meeting engine', () => {
     engine.command('m1', 'prop-v1', { type: 'propose', text: 'Plan v1' });
     const d1 = await engine.waitDigest('m1', d0, 2000);
     assert.ok(d1);
-    assert.equal(d1.reason, 'signoff');
-    assert.equal(d1.state, 'signoff');
+    assert.equal(d1.reason, 'draft');
+    assert.equal(d1.state, 'drafting');
+    assert.equal(d1.draft?.version, 2);
+    assert.equal(d1.draft?.previous, 'Plan v1');
+    assert.deepEqual(d1.draft?.objections.map((o) => o.seat), ['bob', 'carol']);
+    assert.match(d1.draft?.objections[0].note ?? '', /Add circuit breaker/);
 
     const snap1 = engine.get('m1')!;
-    assert.equal(snap1.state, 'signoff');
+    assert.equal(snap1.state, 'drafting');
+    assert.deepEqual(snap1.draft, d1.draft);
     assert.equal(snap1.plan?.version, 1);
     assert.equal(snap1.plan?.finalized, false);
     const bobV1 = snap1.plan?.votes.find((v) => v.seat === 'bob');
@@ -1167,19 +1147,21 @@ describe('meeting engine', () => {
     assert.equal(carolV1?.vote, 'object');
     assert.equal(carolV1?.note, 'unclear vote: I have some thoughts about this plan maybe.');
 
-    // v2: timeout for bob -> object "no answer (timeout)"
+    // v2: bob times out -> no vote (not an objection); carol's real objection drives v3
     runner.queueReply('alice', { result: { ok: true, text: 'AGREE' } });
     runner.queueReply('bob', { result: { ok: false, text: '', error: 'run timed out after 180000ms' } });
-    runner.queueReply('carol', { result: { ok: true, text: 'AGREE' } });
+    runner.queueReply('carol', { result: { ok: true, text: 'OBJECT: name the owner' } });
 
     engine.command('m1', 'prop-v2', { type: 'propose', text: 'Plan v2' });
     const d2 = await engine.waitDigest('m1', d1.seq, 2000);
     assert.ok(d2);
-    assert.equal(d2.reason, 'signoff');
-    assert.equal(d2.state, 'signoff');
+    assert.equal(d2.reason, 'draft');
+    assert.equal(d2.draft?.version, 3);
+    assert.equal(d2.state, 'drafting');
     const bobV2 = engine.get('m1')!.plan?.votes.find((v) => v.seat === 'bob');
-    assert.equal(bobV2?.vote, 'object');
-    assert.equal(bobV2?.note, 'no answer (timeout)');
+    assert.equal(bobV2?.vote, 'none');
+    assert.equal(bobV2?.note, 'no vote (timeout)');
+    assert.deepEqual(d2.draft?.objections.map((o) => o.seat), ['carol']);
 
     // v3: deferred carol for v3, then propose v4 before carol finishes -> late v3 vote becomes note
     runner.queueReply('alice', { result: { ok: true, text: 'AGREE' } });
@@ -1234,7 +1216,7 @@ describe('meeting engine', () => {
       recent: [{ seq: 1, from: 'bob', kind: 'message', text: 'Ship it', ts: 1, round: 1, counted: true }],
     });
     assert.match(out, /Pick cache eviction strategy/);
-    assert.match(out, /role: architect/);
+    assert.match(out, /\(architect\)/);
     assert.match(out, /version 2/);
     assert.match(out, /Key agreement on LRU/);
     assert.match(out, /\[#1 bob\] Ship it/);

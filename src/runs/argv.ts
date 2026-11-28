@@ -11,7 +11,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
   if (!path.isAbsolute(spec.cwd)) {
     throw new Error(`cwd must be an absolute path: ${spec.cwd}`);
   }
-  if (spec.mode !== 'text' && spec.mode !== 'tools') {
+  if (spec.mode !== 'text' && spec.mode !== 'read' && spec.mode !== 'tools') {
     throw new Error(`Invalid mode: ${String(spec.mode)}`);
   }
 
@@ -32,6 +32,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       ];
       if (spec.mode === 'text') {
         args.push('--tools', '', '--strict-mcp-config');
+      } else if (spec.mode === 'read') {
+        args.push('--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
       } else {
         // builders/testers must be able to run commands (tests, screenshots), like agy/cursor/codex runs can
         args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash');
@@ -66,7 +68,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       if (spec.mode === 'text') {
         args.push('--mode', 'plan');
       }
-      args.push('-p', spec.prompt);
+      args.push('-p', spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}` : spec.prompt);
       return { cmd, args, env };
     }
 
@@ -82,7 +84,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         'stream-json',
         '--stream-partial-output',
       ];
-      if (spec.mode === 'text') {
+      if (spec.mode === 'text' || spec.mode === 'read') {
         args.push('--mode', 'ask');
       } else {
         args.push('--force');
@@ -104,7 +106,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
           '-m',
           spec.model,
           '--sandbox',
-          spec.mode === 'text' ? 'read-only' : 'workspace-write',
+          spec.mode === 'tools' ? 'workspace-write' : 'read-only',
           '--skip-git-repo-check',
           '-C',
           spec.cwd,
@@ -130,13 +132,26 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
           '-m',
           spec.model,
           '--sandbox',
-          spec.mode === 'text' ? 'read-only' : 'workspace-write',
+          spec.mode === 'tools' ? 'workspace-write' : 'read-only',
           '--skip-git-repo-check',
           '-C',
           spec.cwd,
           spec.prompt,
         ],
         env,
+      };
+    }
+
+    case 'muse': {
+      if (spec.mode === 'tools') throw new Error('Muse is text-only: it cannot edit files or run commands');
+      // Muse is a remote web agent: it can research online but never sees this machine's files.
+      const note = spec.mode === 'read'
+        ? 'Note: you are Meta Muse and cannot see the local repository or any files on this machine. Work from the text below and your own online research; say so when a claim needs the code checked.\n\n'
+        : '';
+      return {
+        cmd: process.execPath,
+        args: ['--no-warnings', path.join(import.meta.dirname, 'muse-ask.ts'), '--', note + spec.prompt],
+        env: { ...env, MUSE_TITLE: spec.label || spec.requestId },
       };
     }
 

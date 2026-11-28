@@ -1,6 +1,7 @@
 import type {
   CreateMeetingEngine,
   Digest,
+  DraftRequest,
   MeetingCommand,
   MeetingConfig,
   MeetingEngine,
@@ -10,11 +11,12 @@ import type {
   MeetingState,
   Seat,
   SeatState,
+  SandboxSpec,
   SeatStatus,
   StreamUpdate,
 } from '../core/contracts-s2.ts';
 import { openMeetingDb } from './db.ts';
-import { BLIND_WORD_LIMIT, TURN_WORD_LIMIT, softTrim } from './prompts.ts';
+import { SAFETY_WORD_LIMIT, softTrim } from './prompts.ts';
 import type { CommandResult, MeetingRow } from './db.ts';
 
 const AGENDA_MAX_BYTES = 4 * 1024;
@@ -25,12 +27,16 @@ const SUMMARY_BATCH_SIZE = 10;
 const SUMMARY_MIN_FOR_BOUNDARY = 3;
 const RECENT_LIMIT = 6;
 const CONSECUTIVE_FAIL_LIMIT = 3;
+const SUMMARY_MAX_BATCH = 30;
+const DEFAULT_DRAFT_TIMEOUT_MS = 600_000;
+const DEFAULT_MAX_REVISIONS = 3;
+const MAX_TIMER_MS = 2_000_000_000;
 
 interface ActiveTurn {
   id: number;
   meetingId: string;
   seat: Seat;
-  kind: 'blind' | 'open' | 'wrap' | 'signoff';
+  kind: 'blind' | 'open' | 'wrap' | 'signoff' | 'draft';
   planVersion?: number;
   cancelled: boolean;
   cancel: () => void;
@@ -197,8 +203,18 @@ const PROPOSE_LEGAL_STATES = new Set<MeetingState>([
   'limit',
   'wrapping',
   'wrapped',
+  'drafting',
   'signoff',
 ]);
+
+const TEST_REFUSED_STATES = new Set<MeetingState>(['wrapped', 'drafting', 'signoff', 'finalized']);
+
+const READY_RE =/\s*\[ready\]\s*$/i;
+
+function splitReady(text: string): { text: string; ready: boolean } {
+  const m = READY_RE.exec(text);
+  return m ? { text: text.slice(0, m.index), ready: true } : { text, ready: false };
+}
 
 function parseVoteReply(text: string): { vote: 'agree' | 'object'; note: string } {
   const trimmed = text.trim();
@@ -237,20 +253,29 @@ function extractPlanState(
   }
   if (!latestPlan) return undefined;
 
-  const votes: Array<{ seat: string; vote: 'agree' | 'object'; note: string }> = [];
+  const votes: Array<{ seat: string; vote: 'agree' | 'object' | 'none'; note: string }> = [];
   for (const m of messages) {
     if (m.kind === 'vote' && m.meta?.version === latestVersion) {
-      const vote = m.meta.vote === 'agree' ? 'agree' : 'object';
+      const vote = m.meta.vote === 'agree' ? 'agree' : m.meta.vote === 'none' ? 'none' : 'object';
       const note = typeof m.meta.note === 'string' ? m.meta.note : '';
       votes.push({ seat: m.from, vote, note });
     }
   }
-  return {
+  const finalized = state === 'finalized';
+  const plan: NonNullable<MeetingSnapshot['plan']> = {
     version: latestVersion,
     text: latestPlan.text,
     votes,
-    finalized: state === 'finalized',
+    finalized,
+    author: typeof latestPlan.meta?.author === 'string' ? latestPlan.meta.author : latestPlan.from,
   };
+  if (finalized) {
+    const bySeat = new Map<string, { seat: string; note: string; vote: 'agree' | 'object' | 'none' }>();
+    for (const v of votes) bySeat.set(v.seat, v);
+    const dissent = [...bySeat.values()].filter((v) => v.vote === 'object').map((v) => ({ seat: v.seat, note: v.note }));
+    if (dissent.length > 0) plan.dissent = dissent;
+  }
+  return plan;
 }
 
 function buildInitialSeats(cfg: MeetingConfig, ts: number): SeatStatus[] {
@@ -281,6 +306,7 @@ function snapshotFromRow(row: MeetingRow, messages: MeetingMessage[], inFlight: 
   if (row.holdReason !== undefined) snap.holdReason = row.holdReason;
   const plan = extractPlanState(messages, row.state);
   if (plan) snap.plan = plan;
+  if (row.state === 'drafting' && row.draft) snap.draft = row.draft;
   return snap;
 }
 
@@ -299,6 +325,16 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
   const busyTesters = new Set<string>();
   const activeSummaries = new Map<string, ActiveSummary>();
   const liveSeats = new Map<string, SeatStatus[]>();
+  const wrapFinalsDone = new Set<string>();
+  const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const participantRunOpts = (meetingId: string, cwd: string) => ({
+    mode: 'read' as const,
+    role: 'participant' as const,
+    meetingId,
+    cwd,
+    sandbox: { writable: [] as string[] },
+  });
 
   let nextTurnId = 1;
   let closed = false;
@@ -529,6 +565,28 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           continue;
         }
 
+        const normalized = normalizeTestCommand(reqText);
+        const pendingSeq =
+          [...activeTestsByCwd.values()].find(
+            (t) => t.meetingId === row.id && !t.cancelled && normalizeTestCommand(t.text) === normalized,
+          )?.requestSeq ??
+          [...testQueue, ...queuedTests].find(
+            (q) => q.meetingId === row.id && normalizeTestCommand(q.text) === normalized,
+          )?.requestSeq;
+        if (pendingSeq !== undefined) {
+          const dupNote = db.appendMessage(row.id, {
+            from: 'system',
+            kind: 'note',
+            text: `same test already queued or running — see #${pendingSeq}`,
+            ts: msg.ts,
+            round: row.round,
+            counted: false,
+            meta: { duplicateOfSeq: pendingSeq, requestSeq: reqMsg.seq, request: reqText },
+          });
+          events.push({ type: 'message', meetingId: row.id, message: dupNote });
+          continue;
+        }
+
         if (row.config.testers.length === 0) {
           if (db.getMessages(row.id).some((m) => m.meta?.noTester === true)) continue;
           const noTesterNote = db.appendMessage(row.id, {
@@ -555,11 +613,13 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     reason: Digest['reason'],
     events: MeetingEvent[],
     ts: number,
+    draft?: DraftRequest,
   ): void {
     const digest = db.insertDigest(
       row.id,
       {
         reason,
+        ...(draft ? { draft } : {}),
         state: row.state,
         round: row.round,
         counted: row.counted,
@@ -582,6 +642,49 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     pendingWrap?: boolean;
   }
 
+  function summarizerSeatFor(row: MeetingRow): Seat | undefined {
+    return deps.summarizer ?? row.config.testers[0] ?? row.config.participants[0];
+  }
+
+  function makeSummarySpec(
+    row: MeetingRow,
+    extra: { pendingDigestReason?: 'hold' | 'limit'; pendingWrap?: boolean },
+  ): SummaryLaunchSpec | undefined {
+    const seat = summarizerSeatFor(row);
+    const batch = db.getSummarySourceSince(row.id, row.lastSummarizedSeq).slice(-SUMMARY_MAX_BATCH);
+    if (!seat || batch.length === 0) return undefined;
+    const upToSeq = batch[batch.length - 1].seq;
+    row.summaryAttemptedSeq = Math.max(row.summaryAttemptedSeq, upToSeq);
+    return { seat, prompt: deps.prompts.summarize(row.summary, batch), upToSeq, ...extra };
+  }
+
+  function allParticipantsReady(row: MeetingRow): boolean {
+    const latest = new Map<string, MeetingMessage>();
+    for (const m of db.getMessages(row.id)) {
+      if (m.kind === 'message' && m.counted) latest.set(m.from, m);
+    }
+    return row.config.participants.every((p) => latest.get(p.id)?.meta?.ready === true);
+  }
+
+  /** Same path for the `wrap` command, the budget limit and agent convergence. */
+  function beginWrap(row: MeetingRow, events: MeetingEvent[]): { summary?: SummaryLaunchSpec; startWrap: boolean } {
+    cancelMeetingTurns(row.id, ['open']);
+    row.state = 'wrapping';
+    row.holdReason = undefined;
+    events.push(makeStateEvent(row));
+
+    const inFlightSum = activeSummaries.get(row.id);
+    if (inFlightSum) {
+      inFlightSum.pendingWrap = true;
+      return { startWrap: false };
+    }
+    if (db.getCountedMessagesSinceSeq(row.id, row.lastSummarizedSeq).length >= SUMMARY_MIN_FOR_BOUNDARY) {
+      const summary = makeSummarySpec(row, { pendingWrap: true });
+      if (summary) return { summary, startWrap: false };
+    }
+    return { startWrap: true };
+  }
+
   function applyPostCommitRules(
     row: MeetingRow,
     events: MeetingEvent[],
@@ -589,74 +692,134 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       extraDigestReason?: Digest['reason'];
       allowLimitTransition?: boolean;
       allowCheckpoint?: boolean;
+      checkReady?: boolean;
+      extraPendingTests?: number;
     },
-  ): { startSummary?: SummaryLaunchSpec } {
+  ): { startSummary?: SummaryLaunchSpec; startWrap?: boolean } {
     const ts = now();
-    const bucket = Math.floor(row.counted / row.config.checkpointEvery);
-    const crossedCheckpoint = row.counted > 0 && bucket > row.lastCheckpointBucket;
-    if (crossedCheckpoint) row.lastCheckpointBucket = bucket;
+    const idle = getInFlightParticipantCount(row.id) === 0;
 
-    let limitTriggered = false;
-    if (
-      opts.allowLimitTransition &&
-      (row.state === 'open' || row.state === 'on_hold') &&
-      row.counted >= row.limit &&
-      getInFlightParticipantCount(row.id) === 0
-    ) {
-      row.state = 'limit';
-      row.holdReason = undefined;
-      limitTriggered = true;
-      events.push(makeStateEvent(row));
+    if (row.state === 'open' && idle) {
+      const atLimit = opts.allowLimitTransition && row.counted >= row.limit;
+      const converged =
+        opts.checkReady &&
+        getPendingTestsCount(row.id) + (opts.extraPendingTests ?? 0) === 0 &&
+        allParticipantsReady(row);
+      if (atLimit || converged) {
+        const wrap = beginWrap(row, events);
+        return { startSummary: wrap.summary, startWrap: wrap.startWrap };
+      }
     }
 
-    const digestReason = limitTriggered
-      ? 'limit'
-      : opts.extraDigestReason ?? (opts.allowCheckpoint && crossedCheckpoint ? 'checkpoint' : undefined);
+    const bucket = Math.floor(row.counted / row.config.checkpointEvery);
+    const crossedCheckpoint = row.counted > 0 && bucket > row.lastCheckpointBucket;
+    const digestReason =
+      opts.extraDigestReason ?? (opts.allowCheckpoint && crossedCheckpoint ? 'checkpoint' : undefined);
+    if (digestReason === 'checkpoint') row.lastCheckpointBucket = bucket;
 
     let startSummary: SummaryLaunchSpec | undefined;
-    const isBoundaryDigest = digestReason === 'limit' || digestReason === 'hold';
     const unsummarized = db.getCountedMessagesSinceSeq(row.id, row.lastSummarizedSeq);
     const inFlightSum = activeSummaries.get(row.id);
 
-    if (isBoundaryDigest && (unsummarized.length >= SUMMARY_MIN_FOR_BOUNDARY || inFlightSum)) {
+    if (digestReason === 'hold' && (unsummarized.length >= SUMMARY_MIN_FOR_BOUNDARY || inFlightSum)) {
       if (inFlightSum) {
         inFlightSum.pendingDigestReason = digestReason;
       } else {
-        const upToSeq = unsummarized[unsummarized.length - 1].seq;
-        row.summaryAttemptedSeq = Math.max(row.summaryAttemptedSeq, upToSeq);
-        const summarizerSeat = deps.summarizer ?? row.config.testers[0] ?? row.config.participants[0];
-        if (summarizerSeat) {
-          startSummary = {
-            seat: summarizerSeat,
-            prompt: deps.prompts.summarize(row.summary, unsummarized),
-            upToSeq,
-            pendingDigestReason: digestReason,
-          };
-        } else {
-          insertAndRecordDigest(row, digestReason, events, ts);
-        }
+        startSummary = makeSummarySpec(row, { pendingDigestReason: digestReason });
+        if (!startSummary) insertAndRecordDigest(row, digestReason, events, ts);
       }
     } else if (digestReason) {
       insertAndRecordDigest(row, digestReason, events, ts);
     }
 
-    if (!startSummary && !activeSummaries.has(row.id) && !isTerminal(row.state)) {
+    const quiet = !isTerminal(row.state) && row.state !== 'wrapping' && row.state !== 'drafting' && row.state !== 'signoff';
+    if (!startSummary && !activeSummaries.has(row.id) && quiet) {
       const sinceAttempt = db.getCountedMessagesSinceSeq(row.id, row.summaryAttemptedSeq);
-      if (sinceAttempt.length >= SUMMARY_BATCH_SIZE) {
-        const upToSeq = sinceAttempt[sinceAttempt.length - 1].seq;
-        row.summaryAttemptedSeq = upToSeq;
-        const summarizerSeat = deps.summarizer ?? row.config.testers[0] ?? row.config.participants[0];
-        if (summarizerSeat) {
-          startSummary = {
-            seat: summarizerSeat,
-            prompt: deps.prompts.summarize(row.summary, unsummarized),
-            upToSeq,
-          };
-        }
-      }
+      if (sinceAttempt.length >= SUMMARY_BATCH_SIZE) startSummary = makeSummarySpec(row, {});
     }
 
     return { startSummary };
+  }
+
+  function collectFinals(row: MeetingRow, messages: MeetingMessage[]): DraftRequest['finals'] {
+    const out: DraftRequest['finals'] = [];
+    for (const p of row.config.participants) {
+      const last = [...messages].reverse().find((m) => m.kind === 'final' && m.from === p.id);
+      if (last) out.push({ seat: p.id, text: last.text });
+    }
+    return out;
+  }
+
+  function collectTests(messages: MeetingMessage[]): DraftRequest['tests'] {
+    const bySeq = new Map(messages.map((m) => [m.seq, m]));
+    const resultFor = (reqSeq: number, depth = 0): { tester: string; result: string } => {
+      const res = messages.find((m) => m.kind === 'test.result' && m.meta?.requestSeq === reqSeq);
+      if (res) return { tester: String(res.meta?.tester ?? res.from), result: res.text };
+      const note = messages.find((m) => m.kind === 'note' && m.meta?.requestSeq === reqSeq);
+      if (note) {
+        const target = typeof note.meta?.duplicateOfSeq === 'number' ? bySeq.get(note.meta.duplicateOfSeq) : undefined;
+        if (target && depth < 3) {
+          if (target.kind === 'test.result') return { tester: String(target.meta?.tester ?? target.from), result: target.text };
+          if (target.kind === 'test.request') return resultFor(target.seq, depth + 1);
+        }
+        return { tester: note.from === 'system' ? '' : note.from, result: note.text };
+      }
+      return { tester: '', result: '(no result)' };
+    };
+    return messages
+      .filter((m) => m.kind === 'test.request')
+      .map((m) => {
+        const r = resultFor(m.seq);
+        return { seq: m.seq, tester: r.tester, request: m.text, result: r.result };
+      });
+  }
+
+  function startDrafting(
+    row: MeetingRow,
+    events: MeetingEvent[],
+    ts: number,
+    revision?: { objections: DraftRequest['objections']; previous: string },
+  ): void {
+    const messages = db.getMessages(row.id);
+    const request: DraftRequest = {
+      version: getLatestPlanVersion(messages) + 1,
+      outcome: row.config.outcome ?? 'plan',
+      finals: collectFinals(row, messages),
+      tests: collectTests(messages),
+      objections: revision?.objections ?? [],
+      deadline: ts + (row.config.draftTimeoutMs ?? DEFAULT_DRAFT_TIMEOUT_MS),
+    };
+    if (revision) request.previous = revision.previous;
+    row.draft = request;
+    row.state = 'drafting';
+    row.holdReason = undefined;
+    events.push(makeStateEvent(row));
+    insertAndRecordDigest(row, 'draft', events, ts, request);
+    armDraftTimer(row.id, request.deadline);
+  }
+
+  /** Finals are in; the document is requested once no test is queued or running. */
+  function finishWrapIfReady(row: MeetingRow, events: MeetingEvent[], ts: number): void {
+    if (row.state !== 'wrapping' || !wrapFinalsDone.has(row.id) || getPendingTestsCount(row.id) > 0) return;
+    wrapFinalsDone.delete(row.id);
+    startDrafting(row, events, ts);
+  }
+
+  function clearDraftTimer(meetingId: string): void {
+    const t = draftTimers.get(meetingId);
+    if (t) clearTimeout(t);
+    draftTimers.delete(meetingId);
+  }
+
+  function armDraftTimer(meetingId: string, deadline: number): void {
+    clearDraftTimer(meetingId);
+    if (closed) return;
+    const t = setTimeout(() => {
+      draftTimers.delete(meetingId);
+      onDraftDeadline(meetingId);
+    }, Math.min(Math.max(0, deadline - now()), MAX_TIMER_MS));
+    t.unref?.();
+    draftTimers.set(meetingId, t);
   }
 
   function launchSummary(meetingId: string, spec: SummaryLaunchSpec): void {
@@ -674,6 +837,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     const rowAtLaunch = db.getMeeting(meetingId);
     const handle = deps.runner.run(spec.seat, spec.prompt, {
       mode: 'text',
+      role: 'summarizer',
+      meetingId,
       cwd: rowAtLaunch?.config.cwd ?? process.cwd(),
       timeoutMs: rowAtLaunch?.config.turnTimeoutMs ?? 180_000,
       onUpdate: () => {},
@@ -707,19 +872,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             const remaining = db.getCountedMessagesSinceSeq(row.id, row.lastSummarizedSeq);
             if (remaining.length >= SUMMARY_MIN_FOR_BOUNDARY && res.ok) {
               // More messages arrived while previous summary was running; summarize before wrap.
-              const upToSeq = remaining[remaining.length - 1].seq;
-              row.summaryAttemptedSeq = Math.max(row.summaryAttemptedSeq, upToSeq);
-              const summarizerSeat = deps.summarizer ?? row.config.testers[0] ?? row.config.participants[0];
-              if (summarizerSeat) {
-                followUpSummary = {
-                  seat: summarizerSeat,
-                  prompt: deps.prompts.summarize(row.summary, remaining),
-                  upToSeq,
-                  pendingWrap: true,
-                };
-              } else {
-                followUpWrap = true;
-              }
+              followUpSummary = makeSummarySpec(row, { pendingWrap: true });
+              if (!followUpSummary) followUpWrap = true;
             } else {
               followUpWrap = true;
             }
@@ -924,13 +1078,32 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
   function tryDispatchTests(): void {
     if (closed) return;
     const stillQueued: QueuedTest[] = [];
-    const started: Array<{ active: ActiveTest; prompt: string; timeoutMs: number; events: MeetingEvent[] }> = [];
+    const started: Array<{
+      active: ActiveTest;
+      prompt: string;
+      timeoutMs: number;
+      events: MeetingEvent[];
+      sandbox: SandboxSpec;
+    }> = [];
     const dupEvents: MeetingEvent[] = [];
 
     runSerialized(() => {
       for (const req of testQueue) {
         const row = db.getMeeting(req.meetingId);
-        if (!row || row.state === 'ended' || row.state === 'wrapped' || row.state === 'limit' || row.state === 'signoff' || row.state === 'finalized') {
+        if (!row || row.state === 'ended') continue;
+        if (TEST_REFUSED_STATES.has(row.state)) {
+          db.withTx(() => {
+            const note = db.appendMessage(row.id, {
+              from: 'system',
+              kind: 'note',
+              text: `test not run: meeting is ${row.state}`,
+              ts: now(),
+              round: row.round,
+              counted: false,
+              meta: { requestSeq: req.requestSeq, request: req.text, notRun: true },
+            });
+            dupEvents.push({ type: 'message', meetingId: row.id, message: note });
+          });
           continue;
         }
 
@@ -1012,6 +1185,11 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           prompt: deps.prompts.tester(row.config, chosenTester, { from: req.from, text: req.text }),
           timeoutMs: row.config.testTimeoutMs,
           events,
+          sandbox: {
+            writable: [row.config.testCwd],
+            memoryMax: '4G',
+            runtimeMaxSec: Math.ceil(row.config.testTimeoutMs / 1000),
+          },
         });
       }
 
@@ -1025,7 +1203,10 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       const { active } = item;
       const handle = deps.runner.run(active.tester, item.prompt, {
         mode: 'tools',
+        role: 'tester',
+        meetingId: active.meetingId,
         cwd: active.cwd,
+        sandbox: item.sandbox,
         timeoutMs: item.timeoutMs,
         onUpdate: (u) => {
           if (closed || active.cancelled) return;
@@ -1088,8 +1269,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         meta.requestSeq = active.requestSeq;
         const ts = now();
 
-        const overLimit = row.state === 'limit' || row.counted >= row.limit;
-        if (active.cancelled || isTerminal(row.state) || overLimit) {
+        if (active.cancelled || isTerminal(row.state) || TEST_REFUSED_STATES.has(row.state)) {
           const note = db.appendMessage(row.id, {
             from: active.tester.id,
             kind: 'note',
@@ -1097,7 +1277,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             ts,
             round: row.round,
             counted: false,
-            meta: overLimit && !active.cancelled ? { ...meta, late: true, afterLimit: true } : { ...meta, late: true },
+            meta: { ...meta, late: true },
           });
           events.push({ type: 'message', meetingId: row.id, message: note });
           row.updatedAt = ts;
@@ -1114,24 +1294,19 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           text: replyText,
           ts,
           round: row.round,
-          counted: true,
+          counted: false,
           meta,
         });
-        row.counted += 1;
         events.push({ type: 'message', meetingId: row.id, message: testMsg });
 
         const post = applyPostCommitRules(row, events, {
           extraDigestReason: wasOnHold ? 'test' : undefined,
-          allowLimitTransition: true,
           allowCheckpoint: row.state === 'open',
         });
         summaryToStart = post.startSummary;
+        finishWrapIfReady(row, events, ts);
 
-        if (
-          row.state === 'open' &&
-          getInFlightParticipantCount(row.id) === 0 &&
-          row.counted + getPendingTestsCount(row.id) < row.limit
-        ) {
+        if (row.state === 'open' && getInFlightParticipantCount(row.id) === 0 && row.counted < row.limit) {
           shouldDispatchOpen = true;
         }
 
@@ -1165,7 +1340,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         const row = db.getMeeting(meetingId);
         if (!row || row.state !== 'open') return;
         if (getInFlightParticipantCount(meetingId) > 0) return;
-        if (row.counted + getPendingTestsCount(meetingId) >= row.limit) return;
+        if (row.counted >= row.limit) return;
 
         const messages = db.getMessages(meetingId);
         const { seat, nextRrIndex } = pickNextSpeaker(row, messages);
@@ -1217,8 +1392,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     emitAll(events);
 
     const handle = deps.runner.run(turn.seat, prompt, {
-      mode: 'text',
-      cwd,
+      ...participantRunOpts(meetingId, cwd),
       timeoutMs,
       onUpdate: (u) => handleStreamUpdate(turn, u),
     });
@@ -1240,6 +1414,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     const events: MeetingEvent[] = [];
     const queuedTests: QueuedTest[] = [];
     let shouldDispatchNext = false;
+    let startWrap = false;
     let summaryToStart: SummaryLaunchSpec | undefined;
 
     runSerialized(() => {
@@ -1256,6 +1431,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           row.state === 'ended' ||
           row.state === 'wrapping' ||
           row.state === 'wrapped' ||
+          row.state === 'drafting' ||
           row.state === 'signoff' ||
           row.state === 'finalized' ||
           row.state === 'limit' ||
@@ -1315,8 +1491,9 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             allowCheckpoint: false,
           });
           summaryToStart = post.startSummary;
+          startWrap = post.startWrap === true;
 
-          if (row.state === 'open' && row.counted + getPendingTestsCount(row.id) < row.limit) {
+          if (row.state === 'open' && row.counted < row.limit) {
             shouldDispatchNext = true;
           }
           row.updatedAt = ts;
@@ -1330,7 +1507,11 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         const seatEv = setSeatStatus(row, turn.seat.id, 'done', { clearDetail: true, clearDraft: true });
         if (seatEv) events.push(seatEv);
 
-        const turnTrim = softTrim(res.text, TURN_WORD_LIMIT);
+        const reply = splitReady(res.text);
+        const turnTrim = softTrim(reply.text, SAFETY_WORD_LIMIT);
+        const meta: Record<string, unknown> = {};
+        if (turnTrim.trimmed) Object.assign(meta, { trimmed: true, fullText: reply.text });
+        if (reply.ready) meta.ready = true;
         appendMessageAndCollect(
           row,
           {
@@ -1340,22 +1521,25 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             ts,
             round: row.round,
             counted: true,
-            to: leadingMention(res.text, row.config.participants),
-            ...(turnTrim.trimmed ? { meta: { trimmed: true, fullText: res.text } } : {}),
+            to: leadingMention(reply.text, row.config.participants),
+            ...(Object.keys(meta).length > 0 ? { meta } : {}),
           },
           events,
           queuedTests,
-          res.text,
+          reply.text,
         );
         row.lastSpeakerId = turn.seat.id;
 
         const post = applyPostCommitRules(row, events, {
           allowLimitTransition: true,
           allowCheckpoint: row.state === 'open',
+          checkReady: true,
+          extraPendingTests: queuedTests.length,
         });
         summaryToStart = post.startSummary;
+        startWrap = post.startWrap === true;
 
-        if (row.state === 'open' && row.counted + getPendingTestsCount(row.id) < row.limit) {
+        if (row.state === 'open' && row.counted < row.limit) {
           shouldDispatchNext = true;
         }
 
@@ -1370,6 +1554,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     emitAll(events);
     if (summaryToStart) launchSummary(turn.meetingId, summaryToStart);
     if (queuedTests.length > 0) tryDispatchTests();
+    if (startWrap) dispatchWrapRound(turn.meetingId);
     if (shouldDispatchNext) dispatchOpenTurn(turn.meetingId);
   }
 
@@ -1421,8 +1606,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
     for (const { turn, prompt } of specs) {
       const handle = deps.runner.run(turn.seat, prompt, {
-        mode: 'text',
-        cwd,
+        ...participantRunOpts(meetingId, cwd),
         timeoutMs,
         onUpdate: (u) => handleStreamUpdate(turn, u),
       });
@@ -1446,6 +1630,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     const finalEvents: MeetingEvent[] = [];
     const queuedTests: QueuedTest[] = [];
     let shouldDispatchOpen = false;
+    let startWrap = false;
     let summaryToStart: SummaryLaunchSpec | undefined;
 
     runSerialized(() => {
@@ -1550,7 +1735,11 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             continue;
           }
 
-          const blindTrim = softTrim(reply.text, BLIND_WORD_LIMIT);
+          const body = splitReady(reply.text);
+          const blindTrim = softTrim(body.text, SAFETY_WORD_LIMIT);
+          const meta: Record<string, unknown> = {};
+          if (blindTrim.trimmed) Object.assign(meta, { trimmed: true, fullText: body.text });
+          if (body.ready) meta.ready = true;
           const saved = appendMessageAndCollect(
             row,
             {
@@ -1560,11 +1749,11 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
               ts,
               round: row.round,
               counted: true,
-              ...(blindTrim.trimmed ? { meta: { trimmed: true, fullText: reply.text } } : {}),
+              ...(Object.keys(meta).length > 0 ? { meta } : {}),
             },
             finalEvents,
             queuedTests,
-            reply.text,
+            body.text,
           );
           maxBlindSeq = Math.max(maxBlindSeq, saved.seq);
         }
@@ -1585,10 +1774,13 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           extraDigestReason,
           allowLimitTransition: true,
           allowCheckpoint: row.state === 'open',
+          checkReady: true,
+          extraPendingTests: queuedTests.length,
         });
         summaryToStart = post.startSummary;
+        startWrap = post.startWrap === true;
 
-        if (row.state === 'open' && row.counted + getPendingTestsCount(row.id) < row.limit) {
+        if (row.state === 'open' && row.counted < row.limit) {
           shouldDispatchOpen = true;
         }
 
@@ -1603,10 +1795,11 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     emitAll(finalEvents);
     if (summaryToStart) launchSummary(turn.meetingId, summaryToStart);
     if (queuedTests.length > 0) tryDispatchTests();
+    if (startWrap) dispatchWrapRound(turn.meetingId);
     if (shouldDispatchOpen) dispatchOpenTurn(turn.meetingId);
   }
 
-  function dispatchWrapRound(meetingId: string): void {
+  function dispatchWrapRound(meetingId: string, onlyMissing = false): void {
     if (closed) return;
 
     const specs: Array<{ turn: ActiveTurn; prompt: string }> = [];
@@ -1621,14 +1814,18 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         cwd = fresh.config.cwd;
         timeoutMs = fresh.config.turnTimeoutMs;
 
+        const existing = db.getMessages(meetingId);
+        const seats = onlyMissing
+          ? fresh.config.participants.filter((p) => !existing.some((m) => m.kind === 'final' && m.from === p.id))
+          : fresh.config.participants;
         const batch: WrapBatch = {
-          total: fresh.config.participants.length,
+          total: seats.length,
           results: new Map(),
         };
         wrapBatches.set(meetingId, batch);
 
         const recent = db.getRecentMessages(meetingId, RECENT_LIMIT);
-        for (const seat of fresh.config.participants) {
+        for (const seat of seats) {
           const seatEv = setSeatStatus(fresh, seat.id, 'thinking', { clearDetail: true, clearDraft: true });
           if (seatEv) events.push(seatEv);
           const turn: ActiveTurn = {
@@ -1658,8 +1855,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
     for (const { turn, prompt } of specs) {
       const handle = deps.runner.run(turn.seat, prompt, {
-        mode: 'text',
-        cwd,
+        ...participantRunOpts(meetingId, cwd),
         timeoutMs,
         onUpdate: (u) => handleStreamUpdate(turn, u),
       });
@@ -1748,6 +1944,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
         for (const seat of row.config.participants) {
           const reply = batch.results.get(seat.id);
+          if (!reply && batch.total < row.config.participants.length) continue;
           if (!reply || !reply.ok) {
             const timedOut = isTimeoutError(reply?.error);
             const note = db.appendMessage(row.id, {
@@ -1775,10 +1972,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           finalEvents.push({ type: 'message', meetingId: row.id, message: msg });
         }
 
-        row.state = 'wrapped';
-        row.holdReason = undefined;
-        finalEvents.push(makeStateEvent(row));
-        insertAndRecordDigest(row, 'final', finalEvents, ts);
+        wrapFinalsDone.add(row.id);
+        finishWrapIfReady(row, finalEvents, ts);
 
         row.updatedAt = ts;
         syncSeatsToRow(row);
@@ -1789,7 +1984,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     emitAll(finalEvents);
   }
 
-  function dispatchSignoffRound(meetingId: string, version: number, planText: string): void {
+  function dispatchSignoffRound(meetingId: string, version: number, planText: string, onlyMissing = false): void {
     if (closed) return;
 
     const specs: Array<{ turn: ActiveTurn; prompt: string }> = [];
@@ -1808,7 +2003,12 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         timeoutMs = fresh.config.turnTimeoutMs;
 
         const recent = db.getRecentMessages(meetingId, RECENT_LIMIT);
-        for (const seat of fresh.config.participants) {
+        const seats = onlyMissing
+          ? fresh.config.participants.filter(
+              (p) => !messages.some((m) => m.kind === 'vote' && m.from === p.id && m.meta?.version === version),
+            )
+          : fresh.config.participants;
+        for (const seat of seats) {
           const seatEv = setSeatStatus(fresh, seat.id, 'thinking', { clearDetail: true, clearDraft: true });
           if (seatEv) events.push(seatEv);
           const turn: ActiveTurn = {
@@ -1843,8 +2043,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
     for (const { turn, prompt } of specs) {
       const handle = deps.runner.run(turn.seat, prompt, {
-        mode: 'text',
-        cwd,
+        ...participantRunOpts(meetingId, cwd),
         timeoutMs,
         onUpdate: (u) => handleStreamUpdate(turn, u),
       });
@@ -1897,7 +2096,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           return;
         }
 
-        let vote: 'agree' | 'object';
+        let vote: 'agree' | 'object' | 'none';
         let note: string;
         let replyText: string;
         let meta: Record<string, unknown>;
@@ -1908,8 +2107,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           const timedOut = isTimeoutError(res.error);
           seatState = timedOut ? 'timeout' : 'error';
           seatDetail = res.error;
-          vote = 'object';
-          note = timedOut ? 'no answer (timeout)' : (res.error || 'turn failed');
+          vote = 'none';   // a failed vote turn is not an objection
+          note = timedOut ? 'no vote (timeout)' : `no vote (${res.error || 'turn failed'})`;
           replyText = res.text || note;
           meta = timedOut
             ? { vote, version: currentVersion, note, timeout: true }
@@ -1944,19 +2143,24 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         const allMessages = db.getMessages(row.id);
         const planState = extractPlanState(allMessages, row.state);
         if (planState) {
-          const votesBySeat = new Map<string, 'agree' | 'object'>();
+          const votesBySeat = new Map<string, { vote: 'agree' | 'object' | 'none'; note: string }>();
           for (const v of planState.votes) {
-            votesBySeat.set(v.seat, v.vote);
+            votesBySeat.set(v.seat, v);
           }
           const allVoted = row.config.participants.every((p) => votesBySeat.has(p.id));
           if (allVoted) {
-            const allAgree = row.config.participants.every((p) => votesBySeat.get(p.id) === 'agree');
-            if (allAgree) {
+            const objections = row.config.participants
+              .filter((p) => votesBySeat.get(p.id)?.vote === 'object')
+              .map((p) => ({ seat: p.id, note: votesBySeat.get(p.id)!.note }));
+            const maxRevisions = row.config.maxRevisions ?? DEFAULT_MAX_REVISIONS;
+            if (objections.length > 0 && planState.version < maxRevisions) {
+              startDrafting(row, events, ts, { objections, previous: planState.text });
+            } else {
               row.state = 'finalized';
               row.holdReason = undefined;
               events.push(makeStateEvent(row));
+              insertAndRecordDigest(row, 'signoff', events, ts);
             }
-            insertAndRecordDigest(row, 'signoff', events, ts);
           }
         }
 
@@ -1969,10 +2173,225 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     emitAll(events);
   }
 
+  function postDraftOverdue(row: MeetingRow, events: MeetingEvent[], ts: number, text: string, failed: boolean): void {
+    const version = row.draft?.version;
+    if (db.getMessages(row.id).some((m) => m.meta?.draftOverdue === version)) return;
+    const note = db.appendMessage(row.id, {
+      from: 'system',
+      kind: 'note',
+      text,
+      ts,
+      round: row.round,
+      counted: false,
+      meta: { draftOverdue: version, ...(failed ? { failed: true } : {}) },
+    });
+    events.push({ type: 'message', meetingId: row.id, message: note });
+    insertAndRecordDigest(row, 'hold', events, ts);
+  }
+
+  function onDraftDeadline(meetingId: string): void {
+    if (closed) return;
+    const events: MeetingEvent[] = [];
+    let rearmAt: number | undefined;
+    let launch: { turn: ActiveTurn; prompt: string; cfg: MeetingConfig } | undefined;
+
+    runSerialized(() => {
+      db.withTx(() => {
+        const row = db.getMeeting(meetingId);
+        if (!row || row.state !== 'drafting' || !row.draft) return;
+        const ts = now();
+        if (ts < row.draft.deadline) {
+          rearmAt = row.draft.deadline;
+          return;
+        }
+        const drafter = row.config.fallbackDrafter;
+        if (!drafter) {
+          postDraftOverdue(row, events, ts, 'draft overdue: waiting for the host to propose the document', false);
+          row.updatedAt = ts;
+          db.updateMeeting(row);
+          return;
+        }
+        if ([...(activeTurns.get(meetingId) ?? [])].some((t) => t.kind === 'draft' && !t.cancelled)) return;
+
+        const seatEv = setSeatStatus(row, drafter.id, 'thinking', { clearDetail: true, clearDraft: true });
+        if (seatEv) events.push(seatEv);
+        const turn: ActiveTurn = {
+          id: nextTurnId++,
+          meetingId,
+          seat: drafter,
+          kind: 'draft',
+          planVersion: row.draft.version,
+          cancelled: false,
+          cancel: () => {},
+        };
+        registerActiveTurn(turn);
+        launch = {
+          turn,
+          prompt: deps.prompts.draft(row.config, drafter, { request: row.draft, summary: row.summary }),
+          cfg: row.config,
+        };
+        row.updatedAt = ts;
+        syncSeatsToRow(row);
+        db.updateMeeting(row);
+      });
+    });
+
+    emitAll(events);
+    if (rearmAt !== undefined) armDraftTimer(meetingId, rearmAt);
+    if (!launch) return;
+
+    const { turn, prompt, cfg } = launch;
+    const handle = deps.runner.run(turn.seat, prompt, {
+      ...participantRunOpts(meetingId, cfg.cwd),
+      role: 'drafter',
+      timeoutMs: cfg.turnTimeoutMs,
+      onUpdate: (u) => handleStreamUpdate(turn, u),
+    });
+    turn.cancel = handle.cancel;
+    if (turn.cancelled) handle.cancel();
+
+    void handle.done.then((res) => {
+      if (closed) return;
+      scheduleWork(() => onDraftTurnDone(turn, res));
+    });
+  }
+
+  function onDraftTurnDone(turn: ActiveTurn, res: { ok: boolean; text: string; error?: string }): void {
+    if (closed) return;
+    const events: MeetingEvent[] = [];
+    let proposal: { version: number; text: string } | undefined;
+
+    runSerialized(() => {
+      unregisterActiveTurn(turn);
+      db.withTx(() => {
+        const row = db.getMeeting(turn.meetingId);
+        if (!row) return;
+        const ts = now();
+        const seatEv = setSeatStatus(row, turn.seat.id, res.ok ? 'done' : 'error', {
+          detail: res.ok ? undefined : res.error,
+          clearDetail: res.ok,
+          clearDraft: true,
+        });
+        if (seatEv) events.push(seatEv);
+
+        const current = turn.cancelled || row.state !== 'drafting' || row.draft?.version !== turn.planVersion;
+        const text = res.text.trim();
+        if (current || !res.ok || !text) {
+          const note = db.appendMessage(row.id, {
+            from: turn.seat.id,
+            kind: 'note',
+            text: res.text || res.error || (current ? '(cancelled)' : 'draft failed'),
+            ts,
+            round: row.round,
+            counted: false,
+            meta: current ? { late: true } : { failed: true, draft: true, error: res.error },
+          });
+          events.push({ type: 'message', meetingId: row.id, message: note });
+          if (!current) postDraftOverdue(row, events, ts, 'draft overdue: the fallback drafter failed', true);
+        } else {
+          proposal = { version: applyProposal(row, text, turn.seat.id, ts, events), text };
+        }
+        row.updatedAt = ts;
+        syncSeatsToRow(row);
+        db.updateMeeting(row);
+      });
+    });
+
+    emitAll(events);
+    if (proposal) dispatchSignoffRound(turn.meetingId, proposal.version, proposal.text);
+  }
+
+  /** Shared by the host `propose` command and the fallback drafter. */
+  function applyProposal(row: MeetingRow, text: string, author: string, ts: number, events: MeetingEvent[]): number {
+    cancelMeetingTurns(row.id, ['open', 'wrap', 'signoff', 'draft']);
+    wrapBatches.delete(row.id);
+    wrapFinalsDone.delete(row.id);
+    clearDraftTimer(row.id);
+    const inFlightSum = activeSummaries.get(row.id);
+    if (inFlightSum) {
+      inFlightSum.pendingWrap = false;
+      inFlightSum.pendingDigestReason = undefined;
+    }
+
+    const version = getLatestPlanVersion(db.getMessages(row.id)) + 1;
+    const planMsg = db.appendMessage(row.id, {
+      from: author,
+      kind: 'plan',
+      text,
+      ts,
+      round: row.round,
+      counted: false,
+      meta: { version, author },
+    });
+    events.push({ type: 'message', meetingId: row.id, message: planMsg });
+
+    row.draft = undefined;
+    row.state = 'signoff';
+    row.holdReason = undefined;
+    events.push(makeStateEvent(row));
+    return version;
+  }
+
+  function recoverOnStart(): void {
+    const resumes: Array<() => void> = [];
+    for (const { id } of db.listMeetings()) {
+      const events: MeetingEvent[] = [];
+      runSerialized(() => {
+        db.withTx(() => {
+          const row = db.getMeeting(id);
+          if (!row || isTerminal(row.state) || row.state === 'setup') return;
+          const ts = now();
+          const messages = db.getMessages(id);
+          const settled = new Set<number>();
+          for (const m of messages) {
+            if ((m.kind === 'test.result' || m.kind === 'note') && typeof m.meta?.requestSeq === 'number') {
+              settled.add(m.meta.requestSeq);
+            }
+          }
+          for (const m of messages) {
+            if (m.kind !== 'test.request' || settled.has(m.seq)) continue;
+            const note = db.appendMessage(id, {
+              from: 'system',
+              kind: 'note',
+              text: 'test lost on restart',
+              ts,
+              round: row.round,
+              counted: false,
+              meta: { requestSeq: m.seq, request: m.text, lost: true },
+            });
+            events.push({ type: 'message', meetingId: id, message: note });
+          }
+
+          if (row.state === 'wrapping') {
+            const missing = row.config.participants.some((p) => !messages.some((m) => m.kind === 'final' && m.from === p.id));
+            if (missing) {
+              resumes.push(() => dispatchWrapRound(id, true));
+            } else {
+              wrapFinalsDone.add(id);
+              finishWrapIfReady(row, events, ts);
+            }
+          } else if (row.state === 'signoff') {
+            const version = getLatestPlanVersion(messages);
+            const plan = messages.find((m) => m.kind === 'plan' && m.meta?.version === version);
+            if (plan) resumes.push(() => dispatchSignoffRound(id, version, plan.text, true));
+          } else if (row.state === 'drafting' && row.draft) {
+            armDraftTimer(id, row.draft.deadline);
+          }
+          row.updatedAt = ts;
+          db.updateMeeting(row);
+        });
+      });
+      emitAll(events);
+    }
+    for (const resume of resumes) resume();
+  }
+
   function cancelEverythingForMeeting(meetingId: string): void {
-    cancelMeetingTurns(meetingId, ['blind', 'open', 'wrap', 'signoff']);
+    cancelMeetingTurns(meetingId, ['blind', 'open', 'wrap', 'signoff', 'draft']);
     blindBatches.delete(meetingId);
     wrapBatches.delete(meetingId);
+    wrapFinalsDone.delete(meetingId);
+    clearDraftTimer(meetingId);
 
     for (const [cwd, test] of activeTestsByCwd) {
       if (test.meetingId === meetingId && !test.cancelled) {
@@ -2122,20 +2541,22 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
               row.consecutiveFailures = 0;
               row.updatedAt = ts;
               events.push(makeStateEvent(row));
-              syncSeatsToRow(row);
-              db.updateMeeting(row);
-              if (
-                getInFlightParticipantCount(row.id) === 0 &&
-                row.counted + getPendingTestsCount(row.id) < row.limit
-              ) {
+
+              const post = applyPostCommitRules(row, events, { allowLimitTransition: true });
+              summaryToStart = post.startSummary;
+              if (post.startWrap) postAction = 'startWrap';
+              else if (row.state === 'open' && getInFlightParticipantCount(row.id) === 0 && row.counted < row.limit) {
                 postAction = 'dispatchOpen';
               }
+              syncSeatsToRow(row);
+              db.updateMeeting(row);
               result = { ok: true, state: row.state };
               break;
             }
 
             case 'continue': {
-              if (row.state !== 'limit') {
+              // Back-compat: the budget now wraps on its own; `continue` still reopens a parked meeting.
+              if (row.state !== 'limit' && !(row.state === 'on_hold' && row.counted >= row.limit)) {
                 result = illegal();
                 break;
               }
@@ -2213,11 +2634,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
               });
               summaryToStart = post.startSummary;
 
-              if (
-                row.state === 'open' &&
-                getInFlightParticipantCount(row.id) === 0 &&
-                row.counted + getPendingTestsCount(row.id) < row.limit
-              ) {
+              if (post.startWrap) postAction = 'startWrap';
+              else if (row.state === 'open' && getInFlightParticipantCount(row.id) === 0 && row.counted < row.limit) {
                 postAction = 'dispatchOpen';
               }
 
@@ -2233,32 +2651,9 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
                 result = illegal();
                 break;
               }
-              cancelMeetingTurns(row.id, ['open']);
-              row.state = 'wrapping';
-              row.holdReason = undefined;
-              events.push(makeStateEvent(row));
-
-              const unsummarized = db.getCountedMessagesSinceSeq(row.id, row.lastSummarizedSeq);
-              const inFlightSum = activeSummaries.get(row.id);
-              if (inFlightSum) {
-                inFlightSum.pendingWrap = true;
-              } else if (unsummarized.length >= SUMMARY_MIN_FOR_BOUNDARY) {
-                const upToSeq = unsummarized[unsummarized.length - 1].seq;
-                row.summaryAttemptedSeq = Math.max(row.summaryAttemptedSeq, upToSeq);
-                const summarizerSeat = deps.summarizer ?? row.config.testers[0] ?? row.config.participants[0];
-                if (summarizerSeat) {
-                  summaryToStart = {
-                    seat: summarizerSeat,
-                    prompt: deps.prompts.summarize(row.summary, unsummarized),
-                    upToSeq,
-                    pendingWrap: true,
-                  };
-                } else {
-                  postAction = 'startWrap';
-                }
-              } else {
-                postAction = 'startWrap';
-              }
+              const wrap = beginWrap(row, events);
+              summaryToStart = wrap.summary;
+              if (wrap.startWrap) postAction = 'startWrap';
 
               row.updatedAt = ts;
               syncSeatsToRow(row);
@@ -2272,29 +2667,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
                 result = illegal();
                 break;
               }
-              cancelMeetingTurns(row.id, ['open', 'wrap', 'signoff']);
-              wrapBatches.delete(row.id);
-              const inFlightSum = activeSummaries.get(row.id);
-              if (inFlightSum) {
-                inFlightSum.pendingWrap = false;
-                inFlightSum.pendingDigestReason = undefined;
-              }
-
-              const nextVersion = getLatestPlanVersion(db.getMessages(row.id)) + 1;
-              const planMsg = db.appendMessage(row.id, {
-                from: 'host',
-                kind: 'plan',
-                text: cmd.text,
-                ts,
-                round: row.round,
-                counted: false,
-                meta: { version: nextVersion },
-              });
-              events.push({ type: 'message', meetingId: row.id, message: planMsg });
-
-              row.state = 'signoff';
-              row.holdReason = undefined;
-              events.push(makeStateEvent(row));
+              const nextVersion = applyProposal(row, cmd.text, 'host', ts, events);
 
               row.updatedAt = ts;
               syncSeatsToRow(row);
@@ -2403,6 +2776,9 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       activeTurns.clear();
       blindBatches.clear();
       wrapBatches.clear();
+      wrapFinalsDone.clear();
+      for (const t of draftTimers.values()) clearTimeout(t);
+      draftTimers.clear();
 
       for (const t of activeTestsByCwd.values()) {
         if (!t.cancelled) {
@@ -2433,6 +2809,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       db.close();
     },
   };
+
+  recoverOnStart();
 
   return engine;
 };

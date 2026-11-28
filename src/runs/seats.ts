@@ -25,10 +25,12 @@ export const SEAT_ALIASES: Record<string, SeatBase> = {
   'deepseek-low': { name: 'DeepSeek Low',   provider: 'cursor', model: 'deepseek-v41-flash-1017-low', accountId: 'cursor' },
   flash:          { name: 'Gemini Flash',   provider: 'agy',    model: 'gemini-3.8-flash-low',        accountId: 'agy:1' },
   flash2:         { name: 'Gemini Flash · AGY2', provider: 'agy2', model: 'gemini-3.8-flash-low',     accountId: 'agy:2' },
+  // Meta Muse web agent: text-only research, never a tester
+  muse:           { name: 'Muse',           provider: 'muse',   model: 'muse',                        accountId: 'muse' },
 };
 
 /** Testers must be able to run commands: Mirai (text-only gateway) can't. */
-export const TOOL_CAPABLE: ReadonlySet<RunProvider> = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'mirai', 'gpt']);
+export const TOOL_CAPABLE: ReadonlySet<RunProvider> = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'gpt']);
 
 export type SeatInput = string | { alias?: string; id?: string; name?: string; role?: string; provider?: RunProvider; model?: string; accountId?: string };
 
@@ -51,7 +53,7 @@ export function resolveSeats(inputs: SeatInput[], taken = new Set<string>()): Se
 }
 
 /** Default account per provider for `farm run`. */
-export const DEFAULT_ACCOUNT: Record<RunProvider, string> = { claude: 'claude:default', agy: 'agy:1', agy2: 'agy:2', cursor: 'cursor', mirai: 'mirai', gpt: 'gpt:default' };
+export const DEFAULT_ACCOUNT: Record<RunProvider, string> = { claude: 'claude:default', agy: 'agy:1', agy2: 'agy:2', cursor: 'cursor', mirai: 'mirai', gpt: 'gpt:default', muse: 'muse' };
 
 /** Default fallback seats for bounded recovery. */
 export const DEFAULT_FALLBACK_SEATS: Record<string, string[]> = {

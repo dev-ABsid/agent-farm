@@ -1,7 +1,7 @@
 // Agent Farm — shared types (owned by the boss; builders must not change this file).
 // Node 22 type-stripping: only erasable TS syntax (no enums, namespaces, parameter properties).
 
-export type Provider = 'claude' | 'agy' | 'codex' | 'cursor' | 'mirai' | 'gpt';
+export type Provider = 'claude' | 'agy' | 'codex' | 'cursor' | 'mirai' | 'gpt' | 'muse';
 
 export type EventKind =
   | 'session.start' | 'prompt' | 'tool.pre' | 'tool.post' | 'tool.fail'

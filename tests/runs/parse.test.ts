@@ -283,3 +283,12 @@ describe('gpt provider parser', () => {
     for (const l of lines) assert.deepEqual(parseStreamLine('gpt', l), parseStreamLine('mirai', l));
   });
 });
+
+describe('parseStreamLine muse', () => {
+  it('maps muse-ask lines to init, text deltas, result and error', () => {
+    assert.deepEqual(parseStreamLine('muse', '{"type":"init"}'), [{ kind: 'init' }]);
+    assert.deepEqual(parseStreamLine('muse', '{"type":"text","text":"looking"}'), [{ kind: 'text.delta', text: 'looking' }]);
+    assert.deepEqual(parseStreamLine('muse', '{"type":"result","text":"answer"}'), [{ kind: 'result', text: 'answer' }]);
+    assert.deepEqual(parseStreamLine('muse', '{"type":"error","error":"muse login expired"}'), [{ kind: 'error', error: 'muse login expired' }]);
+  });
+});

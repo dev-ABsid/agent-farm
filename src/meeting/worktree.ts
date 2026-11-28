@@ -1,21 +1,214 @@
-// Scratch copy for meeting testers (owned by the boss). The user doesn't commit, so a git worktree from
-// HEAD would be stale — testers get a fresh copy of the *current* working tree instead, outside the repo,
-// under ~/Documents/tmp (the user's place for temporary testing material).
-import { cpSync, rmSync, mkdirSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+// Worktree management for meeting testers: async git worktrees with uncommitted state,
+// or filtered async copies for non-git projects, under SCRATCH_ROOT.
+import { execFile as execFileCb, spawn } from 'node:child_process';
+import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFile, lstat, mkdir, readlink, rm, stat, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFile = promisify(execFileCb);
 
 export const SCRATCH_ROOT = process.env.FARM_SCRATCH || join(homedir(), 'Documents/tmp/farm-worktrees');
 const SKIP = new Set(['.git', 'node_modules', '.farm', 'dist', 'build', '.next', 'coverage']);
+const DEP_DIRS = ['node_modules', '.venv', 'venv'];
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
-export function scratchDirFor(meetingId: string) { return join(SCRATCH_ROOT, meetingId.replace(/[^a-zA-Z0-9_-]/g, '_')); }
+export function scratchDirFor(meetingId: string) {
+  return join(SCRATCH_ROOT, meetingId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+}
 
-/** (Re)create the scratch copy of `projectDir` at `dest`. */
+function assertInsideScratchRoot(dest: string): void {
+  const root = resolve(SCRATCH_ROOT);
+  const target = resolve(dest);
+  const rel = relative(root, target);
+  if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(`refusing to modify path outside SCRATCH_ROOT (${root}): ${target}`);
+  }
+}
+
+function shouldSkipNonGit(projectDir: string, src: string): boolean {
+  const rel = relative(projectDir, src);
+  if (!rel) return false;
+  for (const seg of rel.split(sep)) {
+    if (SKIP.has(seg) || seg.startsWith('.env') || seg.endsWith('.pem') || seg.endsWith('.key')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function gitTopLevel(projectDir: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFile('git', ['-C', projectDir, 'rev-parse', '--show-toplevel']);
+    const top = stdout.trim();
+    if (!top) return null;
+    await execFile('git', ['-C', top, 'rev-parse', '--verify', 'HEAD']);
+    return top;
+  } catch {
+    return null;
+  }
+}
+
+function runGitApply(dest: string, patch: Buffer): Promise<void> {
+  return new Promise((resolveP, rejectP) => {
+    const child = spawn('git', ['-C', dest, 'apply', '--whitespace=nowarn'], {
+      stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    const stderrChunks: Buffer[] = [];
+    child.stderr.on('data', (c: Buffer) => stderrChunks.push(c));
+    child.on('error', rejectP);
+    child.on('close', (code) => {
+      if (code === 0) resolveP();
+      else rejectP(new Error(`git apply failed (${code}): ${Buffer.concat(stderrChunks).toString('utf8').trim()}`));
+    });
+    child.stdin.end(patch);
+  });
+}
+
+async function syncWorkingTreeState(topLevel: string, dest: string): Promise<void> {
+  const { stdout: diffBuf } = await execFile('git', ['-C', topLevel, 'diff', 'HEAD', '--binary'], {
+    encoding: 'buffer',
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  if (diffBuf.length > 0) {
+    await runGitApply(dest, diffBuf);
+  }
+
+  const { stdout: untrackedBuf } = await execFile(
+    'git',
+    ['-C', topLevel, 'ls-files', '--others', '--exclude-standard', '-z'],
+    { encoding: 'buffer', maxBuffer: GIT_MAX_BUFFER },
+  );
+  const relPaths = untrackedBuf.toString('utf8').split('\0').filter(Boolean);
+  for (const relPath of relPaths) {
+    const src = join(topLevel, relPath);
+    const dst = join(dest, relPath);
+    let st;
+    try {
+      st = await lstat(src);
+    } catch {
+      continue;
+    }
+    await mkdir(dirname(dst), { recursive: true });
+    if (st.isSymbolicLink()) {
+      const target = await readlink(src);
+      await rm(dst, { force: true });
+      await symlink(target, dst);
+    } else if (st.isFile()) {
+      await copyFile(src, dst);
+    }
+  }
+}
+
+async function linkDepDirs(projectDir: string, dest: string): Promise<void> {
+  for (const dep of DEP_DIRS) {
+    const src = join(projectDir, dep);
+    const dst = join(dest, dep);
+    try {
+      const st = await stat(src);
+      if (!st.isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    try {
+      await lstat(dst);
+      continue;
+    } catch {
+      await symlink(src, dst);
+    }
+  }
+}
+
+async function copyNonGit(projectDir: string, dest: string): Promise<void> {
+  const { cp } = await import('node:fs/promises');
+  await rm(dest, { recursive: true, force: true });
+  await mkdir(dest, { recursive: true });
+  await cp(projectDir, dest, {
+    recursive: true,
+    dereference: false,
+    preserveTimestamps: true,
+    filter: (src) => !shouldSkipNonGit(projectDir, src),
+  });
+  await linkDepDirs(projectDir, dest);
+}
+
+/** Create (or recreate) a worktree for `projectDir` at `dest` with current uncommitted state. */
+export async function prepareWorktree(projectDir: string, dest: string): Promise<void> {
+  assertInsideScratchRoot(dest);
+  const topLevel = await gitTopLevel(projectDir);
+  if (!topLevel) {
+    await copyNonGit(projectDir, dest);
+    return;
+  }
+
+  await execFile('git', ['-C', topLevel, 'worktree', 'remove', '--force', dest]).catch(() => {});
+  await execFile('git', ['-C', topLevel, 'worktree', 'prune']).catch(() => {});
+  await rm(dest, { recursive: true, force: true });
+  await mkdir(dirname(dest), { recursive: true });
+
+  await execFile('git', ['-C', topLevel, 'worktree', 'add', '--detach', dest, 'HEAD']);
+  await syncWorkingTreeState(topLevel, dest);
+  await linkDepDirs(projectDir, dest);
+}
+
+/** Reset an existing worktree `dest` back to `projectDir`'s current uncommitted state. */
+export async function resetWorktree(projectDir: string, dest: string): Promise<void> {
+  assertInsideScratchRoot(dest);
+  const topLevel = await gitTopLevel(projectDir);
+  if (!topLevel) {
+    await copyNonGit(projectDir, dest);
+    return;
+  }
+
+  let hasGitDir = false;
+  try {
+    await lstat(join(dest, '.git'));
+    hasGitDir = true;
+  } catch {
+    hasGitDir = false;
+  }
+  if (!hasGitDir) {
+    await prepareWorktree(projectDir, dest);
+    return;
+  }
+
+  await execFile('git', ['-C', dest, 'reset', '--hard', 'HEAD']);
+  await execFile('git', [
+    '-C',
+    dest,
+    'clean',
+    '-fd',
+    '-e',
+    '/node_modules',
+    '-e',
+    '/.venv',
+    '-e',
+    '/venv',
+  ]);
+  await syncWorkingTreeState(topLevel, dest);
+  await linkDepDirs(projectDir, dest);
+}
+
+/** Remove a worktree at `dest` and prune its git registration. Refuses paths outside SCRATCH_ROOT. */
+export async function removeWorktree(projectDir: string, dest: string): Promise<void> {
+  assertInsideScratchRoot(dest);
+  const topLevel = await gitTopLevel(projectDir);
+  if (topLevel) {
+    await execFile('git', ['-C', topLevel, 'worktree', 'remove', '--force', dest]).catch(() => {});
+    await execFile('git', ['-C', topLevel, 'worktree', 'prune']).catch(() => {});
+  }
+  await rm(dest, { recursive: true, force: true });
+}
+
+/** @deprecated Legacy sync copy kept while callers migrate to prepareWorktree/resetWorktree. */
 export function refreshScratch(projectDir: string, dest: string) {
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
   cpSync(projectDir, dest, {
-    recursive: true, dereference: false, preserveTimestamps: true,
-    filter: (src) => { const rel = relative(projectDir, src); return !rel || !rel.split(sep).some((p) => SKIP.has(p)); },
+    recursive: true,
+    dereference: false,
+    preserveTimestamps: true,
+    filter: (src) => !shouldSkipNonGit(projectDir, src),
   });
 }

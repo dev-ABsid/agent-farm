@@ -13,6 +13,7 @@ export const DEFAULT_EXTRAS: ExtraAccount[] = [
   { id: 'agy:2', provider: 'agy', label: 'AGY2', plan: 'Antigravity', command: 'agy2', note: 'no quota feed yet' },
   { id: 'mirai', provider: 'mirai', label: 'GPT · Mirai', plan: 'API', command: 'codex-mirai', note: 'API · metered locally' },
   { id: 'cursor', provider: 'cursor', label: 'Cursor', plan: 'Team', command: 'cursor-agent', note: 'no usage API · metered locally' },
+  { id: 'muse', provider: 'muse', label: 'Muse', plan: 'Meta Muse · web', command: 'muse-cli', note: 'research only · no usage feed' },
 ];
 
 export function loadExtras(home: string): ExtraAccount[] {

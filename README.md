@@ -17,15 +17,19 @@ Everything runs on your machine: one Node daemon (`farmd`) and a browser UI at
   fit before the next reset.
 - **`farm run`.** Hand a task to another model or account: Claude Code, Codex, Antigravity or
   Cursor. Runs appear in the city, stream their progress, and can be cancelled from the UI.
-- **Meetings.** Two to six models discuss an agenda within a message budget (60, then 120). Cheap
-  "tester" models can run checks on request, and the meeting closes with a plan everyone votes
-  AGREE on, saved to `.farm/meetings/<id>/plan.md`.
+- **Meetings.** Bring a problem and pick two to six agents. They read the repository themselves (read-only, sandboxed),
+  argue from evidence, and ask cheap "tester" models to run checks in an isolated git worktree. Testers appear in the
+  Testing Lab. When they converge (or the message budget runs out) the host drafts **one document**, a fix, solution,
+  plan or decision, and everyone votes AGREE or OBJECT. Objections drive revisions; after a few, it finalizes with
+  dissent recorded. The result lands in `.farm/meetings/<id>/outcome.md` with votes, dissent and the test evidence.
 
 ## Requirements
 
 - Linux or macOS, Node.js 22 or newer (native TypeScript type-stripping, `node:sqlite`).
 - The agent CLIs you want to use, signed in: `claude`, `codex`, `agy`, `cursor-agent`.
 - Optional: `clausona` for Claude and Codex quota across several profiles.
+- Optional: `bwrap` and `systemd-run` (Linux) to sandbox meeting participants and testers.
+- Optional: [`muse-cli`](https://pypi.org/project/muse-cli/) to add Meta Muse (muse.ai) as a text-only research seat.
 
 There is no `npm install` step; Agent Farm uses only Node built-ins.
 

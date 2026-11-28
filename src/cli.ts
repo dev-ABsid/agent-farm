@@ -58,6 +58,16 @@ const short = (t: string, n = 400) => (t.length > n ? t.slice(0, n) + '…' : t)
 function printDigest(id: string, d: any, meeting: any) {
   if (!d) { console.log(`no new digest yet · meeting ${id} is ${meeting?.state} (${meeting?.counted}/${meeting?.limit}, round ${meeting?.round})`); return; }
   console.log(`DIGEST #${d.seq} · ${d.reason.toUpperCase()} · state=${d.state} · round ${d.round} · ${d.counted}/${d.limit} messages${d.testsPending?.length ? ` · tests pending: ${d.testsPending.join('; ')}` : ''}`);
+  if (d.reason === 'draft' && d.draft) {
+    const r = d.draft;
+    console.log(`\n=== DRAFT NEEDED · ${r.outcome} v${r.version} · due ${new Date(r.deadline).toLocaleTimeString()} (then the fallback drafter writes it) ===`);
+    console.log('Write the meeting\'s outcome document in markdown: Outcome · Why (evidence, test #refs) · Alternatives rejected · Risks/open questions' + (r.outcome === 'fix' ? ' · The change and how it was verified' : '') + '.');
+    if (r.objections.length) { console.log('\n— objections to address —'); for (const o of r.objections) console.log(`[${o.seat}] ${o.note}`); }
+    if (r.previous) console.log(`\n— previous version (v${r.version - 1}) —\n${r.previous}`);
+    console.log('\n— final positions —'); for (const f of r.finals) console.log(`[${f.seat}] ${f.text}\n`);
+    console.log('— tests —'); for (const t of r.tests) console.log(`[#${t.seq} ${t.tester}] ${t.request}\n  → ${short(t.result, 600)}`);
+    console.log(`\nsubmit: farm meeting propose ${id} <document.md>`);
+  }
   console.log(`\n— summary —\n${d.summary || '(none yet)'}`);
   console.log(`\n— last ${d.recent.length} messages —`);
   for (const m of d.recent) console.log(`[#${m.seq} ${m.from}${m.to ? ' → ' + m.to : ''}${m.kind !== 'message' ? ' · ' + m.kind : ''}] ${short(m.text)}`);

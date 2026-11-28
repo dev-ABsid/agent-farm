@@ -274,3 +274,38 @@ describe('buildArgv gpt', () => {
     assert.ok(b.args.includes('read-only'));
   });
 });
+
+describe('read mode', () => {
+  it('configures every provider for read access', () => {
+    for (const provider of ['claude', 'agy', 'agy2', 'cursor', 'mirai', 'gpt'] as RunProvider[]) {
+      const { args } = buildArgv(makeSpec({ provider, mode: 'read' }), { home: HOME });
+      if (provider === 'claude') {
+        assert.equal(args[args.indexOf('--allowedTools') + 1], 'Read,Grep,Glob');
+        assert.equal(args[args.indexOf('--disallowedTools') + 1], 'Edit,Write,NotebookEdit,Bash');
+      } else if (provider === 'agy' || provider === 'agy2') {
+        assert.equal(args.includes('--mode'), false);
+        assert.match(args.at(-1)!, /^Read-only: you may read and search files; do not edit files or run commands that change anything\./);
+      } else if (provider === 'cursor') {
+        assert.equal(args[args.indexOf('--mode') + 1], 'ask');
+        assert.equal(args.includes('--force'), false);
+      } else assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');
+    }
+  });
+});
+
+describe('buildArgv muse', () => {
+  const spec = (mode: RunSpec['mode']): RunSpec => ({ requestId: 'r', provider: 'muse', model: 'muse', prompt: 'find X', cwd: '/tmp', accountId: 'muse', mode });
+
+  it('runs the muse-ask wrapper under the daemon node, prompt after --', () => {
+    const { cmd, args } = buildArgv(spec('text'), { home: '/home/u' });
+    assert.equal(cmd, process.execPath);
+    assert.match(args[1], /src\/runs\/muse-ask\.ts$/);
+    assert.equal(args[2], '--');
+    assert.equal(args[3], 'find X');
+  });
+
+  it('tells Muse in read mode that it cannot see local files, and refuses tools mode', () => {
+    assert.match(buildArgv(spec('read'), { home: '/home/u' }).args[3], /cannot see the local repository[\s\S]*find X$/);
+    assert.throws(() => buildArgv(spec('tools'), { home: '/home/u' }), /text-only/);
+  });
+});

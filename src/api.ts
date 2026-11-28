@@ -5,12 +5,14 @@ import { isAbsolute, resolve, basename } from 'node:path';
 import type { Runner, RunSpec, RunProvider, MeetingEngine, MeetingConfig, MeetingCommand } from './core/contracts-s2.ts';
 import type { AccountRecord } from './core/types.ts';
 import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALLBACK_SEATS, type SeatInput } from './runs/seats.ts';
-import { scratchDirFor, refreshScratch } from './meeting/worktree.ts';
+import { scratchDirFor, prepareWorktree } from './meeting/worktree.ts';
+
+const OUTCOMES = new Set(['solution', 'fix', 'plan', 'decision']);
 
 type Res = { status: number; body: unknown };
 const ok = (body: unknown): Res => ({ status: 200, body });
 const bad = (error: string, status = 400): Res => ({ status, body: { error } });
-const PROVIDERS = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'mirai', 'gpt']);
+const PROVIDERS = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'mirai', 'gpt', 'muse']);
 
 export interface ApiDeps {
   runner: Runner;
@@ -119,22 +121,37 @@ export function createApi(d: ApiDeps) {
         if (participants.length < 2 || participants.length > 6) return bad('a meeting needs 2–6 participants');
         if (testers.length > 3) return bad('at most 3 testers');
         const notTool = testers.find((t) => !TOOL_CAPABLE.has(t.provider));
-        if (notTool) return bad(`tester "${notTool.id}" can't run commands (Mirai is text-only); use haiku, deepseek-low, flash or flash2`);
+        if (notTool) return bad(`tester "${notTool.id}" can't run commands (Mirai is text-only); use haiku, deepseek-low, flash, flash2 or a gpt seat`);
         const disabled = [...participants, ...testers].find((s) => !d.isEnabled(s.accountId));
         if (disabled) return bad(`account ${disabled.accountId} is switched off`, 409);
         const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
         if (!existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
-        let evidence = typeof b.evidence === 'string' ? b.evidence : '';
-        for (const f of (b.evidenceFiles || []) as string[]) evidence += `\n\n### ${f}\n${readCapped(resolve(cwd, f), 6_000)}`;
+        const outcome = b.outcome ?? 'plan';
+        if (!OUTCOMES.has(outcome)) return bad(`outcome must be one of ${[...OUTCOMES].join(', ')}`);
+        // Participants read the repo themselves: evidence files are pointers, not pasted content.
+        const evidenceFiles = ((b.evidenceFiles || []) as unknown[]).map(String);
+        const missing = evidenceFiles.find((f) => !existsSync(resolve(cwd, f)));
+        if (missing) return bad(`evidence file not found: ${missing}`);
+        const rounds = Array.isArray(b.rounds) && b.rounds.length ? b.rounds.map(Number) : [60, 120];
+        if (rounds.some((n: number) => !Number.isInteger(n) || n < 2 || n > 500)) return bad('rounds must be whole numbers between 2 and 500');
+        let fallbackDrafter: MeetingConfig['fallbackDrafter'];
+        if (b.fallbackDrafter !== false) {
+          try { [fallbackDrafter] = resolveSeats([(b.fallbackDrafter ?? 'sonnet-ir') as SeatInput], new Set([...taken])); }
+          catch (err) { return bad(err instanceof Error ? err.message : String(err)); }
+          if (!d.isEnabled(fallbackDrafter.accountId)) return bad(`fallback drafter account ${fallbackDrafter.accountId} is switched off`, 409);
+        }
         const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
         const id = `m-${stamp}-${randomUUID().slice(0, 4)}`;
         const testCwd = scratchDirFor(id);
-        if (testers.length) refreshScratch(cwd, testCwd);
+        if (testers.length) await prepareWorktree(cwd, testCwd);
         const cfg: MeetingConfig = {
-          id, title: String(b.title).slice(0, 120), agenda: String(b.agenda), evidence: evidence.slice(0, 12_000),
-          participants, testers, rounds: Array.isArray(b.rounds) && b.rounds.length ? b.rounds.map(Number) : [60, 120],
+          id, title: String(b.title).slice(0, 120), agenda: String(b.agenda),
+          evidence: (typeof b.evidence === 'string' ? b.evidence : '').slice(0, 12_000),
+          ...(evidenceFiles.length ? { evidenceFiles } : {}), outcome, ...(fallbackDrafter ? { fallbackDrafter } : {}),
+          draftTimeoutMs: Number(b.draftTimeoutMs) || 600_000, maxRevisions: Number(b.maxRevisions) || 3,
+          participants, testers, rounds,
           cwd, testCwd: testers.length ? testCwd : cwd, checkpointEvery: Number(b.checkpointEvery) || 20,
-          turnTimeoutMs: Number(b.turnTimeoutMs) || 180_000, testTimeoutMs: Number(b.testTimeoutMs) || 600_000,
+          turnTimeoutMs: Number(b.turnTimeoutMs) || 300_000, testTimeoutMs: Number(b.testTimeoutMs) || 600_000,
         };
         d.engine.create(cfg);
         d.onMeetingCreated(cfg);
