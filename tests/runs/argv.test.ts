@@ -321,6 +321,8 @@ describe('buildArgv effort', () => {
     assert.equal(c.args[c.args.indexOf('--effort') + 1], 'low');
     const g = buildArgv({ ...base, provider: 'gpt', model: 'gpt-6.1-terra', accountId: 'gpt:default', effort: 'medium' }, { home: '/home/u' });
     assert.ok(g.args.includes('model_reasoning_effort=medium'));
+    const mi = buildArgv({ ...base, provider: 'mirai', model: 'gpt-5.6-luna', accountId: 'mirai', effort: 'max' }, { home: '/home/u' });
+    assert.ok(mi.args.includes('model_reasoning_effort=xhigh'));
     const none = buildArgv({ ...base, provider: 'claude', model: 'claude-haiku-5-5', accountId: 'claude:default' }, { home: '/home/u' });
     assert.equal(none.args.includes('--effort'), false);
   });

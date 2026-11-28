@@ -104,6 +104,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         args: [
           'exec',
           '--json',
+          ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
           '-m',
           spec.model,
           '--sandbox',
