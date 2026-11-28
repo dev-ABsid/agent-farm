@@ -38,6 +38,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         // builders/testers must be able to run commands (tests, screenshots), like agy/cursor/codex runs can
         args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash');
       }
+      if (spec.effort) args.push('--effort', spec.effort);
       if (spec.appendSystemFile) {
         args.push('--append-system-prompt-file', spec.appendSystemFile);
       }
@@ -129,6 +130,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
           '--json',
           '-c',
           'model_provider="openai"',
+          ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
           '-m',
           spec.model,
           '--sandbox',
@@ -143,8 +145,15 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
     }
 
     case 'muse': {
-      if (spec.mode === 'tools') throw new Error('Muse is text-only: it cannot edit files or run commands');
-      // Muse is a remote web agent: it can research online but never sees this machine's files.
+      // tools = coding agent inside Muse's own cloud VM (muse-code.ts); text/read = research chat (muse-ask.ts).
+      if (spec.mode === 'tools') {
+        return {
+          cmd: process.execPath,
+          args: ['--no-warnings', path.join(import.meta.dirname, 'muse-code.ts'), '--', spec.prompt],
+          env: { ...env, MUSE_TITLE: spec.label || spec.requestId, MUSE_JOB: spec.requestId, MUSE_MAX_MS: String(spec.timeoutMs ?? 1_800_000) },
+        };
+      }
+      // Muse is a remote web agent: in chat it never sees this machine's files.
       const note = spec.mode === 'read'
         ? 'Note: you are Meta Muse and cannot see the local repository or any files on this machine. Work from the text below and your own online research; say so when a claim needs the code checked.\n\n'
         : '';

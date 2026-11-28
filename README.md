@@ -29,7 +29,8 @@ Everything runs on your machine: one Node daemon (`farmd`) and a browser UI at
 - The agent CLIs you want to use, signed in: `claude`, `codex`, `agy`, `cursor-agent`.
 - Optional: `clausona` for Claude and Codex quota across several profiles.
 - Optional: `bwrap` and `systemd-run` (Linux) to sandbox meeting participants and testers.
-- Optional: [`muse-cli`](https://pypi.org/project/muse-cli/) to add Meta Muse (muse.ai) as a text-only research seat.
+- Optional: [`muse-cli`](https://pypi.org/project/muse-cli/) to add Meta Muse (muse.ai): a research seat, and a coding
+  agent that works on an uploaded copy of the project inside Muse's own VM and returns a patch for review.
 
 There is no `npm install` step; Agent Farm uses only Node built-ins.
 
@@ -62,7 +63,7 @@ farm start                                     # run the daemon
 farm hooks install|uninstall|status [account]  # Claude Code hooks in every clausona profile
 
 farm run --seat sonnet --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--wait]
-farm run --provider gpt --model <model> --prompt "…" [--account <id>] [--mode text|tools]
+farm run --provider gpt --model <model> --prompt "…" [--account <id>] [--mode text|tools] [--effort low|medium|high|xhigh|max]
 farm runs                                      # list runs
 farm cancel <runId>
 

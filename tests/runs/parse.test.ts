@@ -290,5 +290,6 @@ describe('parseStreamLine muse', () => {
     assert.deepEqual(parseStreamLine('muse', '{"type":"text","text":"looking"}'), [{ kind: 'text.delta', text: 'looking' }]);
     assert.deepEqual(parseStreamLine('muse', '{"type":"result","text":"answer"}'), [{ kind: 'result', text: 'answer' }]);
     assert.deepEqual(parseStreamLine('muse', '{"type":"error","error":"muse login expired"}'), [{ kind: 'error', error: 'muse login expired' }]);
+    assert.deepEqual(parseStreamLine('muse', '{"type":"progress","text":"Muse working · 2 min"}'), [{ kind: 'thinking', text: 'Muse working · 2 min' }]);
   });
 });

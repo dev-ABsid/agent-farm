@@ -6,8 +6,14 @@ import type { Runner, RunSpec, RunProvider, MeetingEngine, MeetingConfig, Meetin
 import type { AccountRecord } from './core/types.ts';
 import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALLBACK_SEATS, type SeatInput } from './runs/seats.ts';
 import { scratchDirFor, prepareWorktree } from './meeting/worktree.ts';
+import { applyEffort, availableModels } from './runs/effort.ts';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const AGY_BIN = join(homedir(), '.gemini/bin/agy');
 
 const OUTCOMES = new Set(['solution', 'fix', 'plan', 'decision']);
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 type Res = { status: number; body: unknown };
 const ok = (body: unknown): Res => ({ status: 200, body });
@@ -59,12 +65,18 @@ export function createApi(d: ApiDeps) {
         if (b.seat) { const [s] = resolveSeats([b.seat]); provider ??= s.provider; model ??= s.model; accountId ??= s.accountId; }
         if (!provider || !PROVIDERS.has(provider)) return bad(`provider must be one of ${[...PROVIDERS].join(', ')} (or give "seat")`);
         if (!model) return bad('model is required (or give "seat")');
+        if (b.effort !== undefined && !EFFORTS.has(b.effort)) return bad(`effort must be one of ${[...EFFORTS].join(', ')}`);
         const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
         if (!isAbsolute(cwd) || !existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
         let prompt = typeof b.prompt === 'string' ? b.prompt : '';
         if (b.taskFile) prompt = `${prompt ? prompt + '\n\n' : ''}Your task (from ${b.taskFile}):\n\n${readCapped(resolve(cwd, b.taskFile), 60_000)}`;
         if (b.briefFile) prompt = `Team brief (from ${b.briefFile}):\n\n${readCapped(resolve(cwd, b.briefFile), 30_000)}\n\n---\n\n${prompt}`;
         if (!prompt.trim()) return bad('prompt or taskFile is required');
+        if (b.effort && (provider === 'agy' || provider === 'agy2' || provider === 'cursor')) {
+          const r = applyEffort(model, b.effort, await availableModels(provider, { agy: AGY_BIN, cursor: 'cursor-agent' }));
+          if ('error' in r) return bad(r.error);
+          model = r.model;   // agy/cursor encode effort in the model id (…-high)
+        }
         accountId ??= DEFAULT_ACCOUNT[provider];
         if (!d.isEnabled(accountId)) return bad(`account ${accountId} is switched off`, 409);
         const dir = provider === 'claude' ? d.claudeDirs().get(accountId) : undefined;
@@ -88,6 +100,7 @@ export function createApi(d: ApiDeps) {
           requestId: b.requestId || `run-${randomUUID().slice(0, 8)}`, provider, model, prompt, cwd, accountId,
           mode: b.mode === 'text' ? 'text' : 'tools', ...(dir ? { claudeConfigDir: dir } : {}),
           ...(codexHome ? { codexHome } : {}),
+          ...(EFFORTS.has(b.effort) ? { effort: b.effort } : {}),
           ...(b.timeoutMs ? { timeoutMs: Number(b.timeoutMs) } : {}),
           ...(retry ? { retry } : {}),
           label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),

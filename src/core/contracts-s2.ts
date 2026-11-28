@@ -8,6 +8,7 @@ export type RunProvider = 'claude' | 'agy' | 'agy2' | 'cursor' | 'mirai' | 'gpt'
 export type RunPhase = 'starting' | 'working' | 'waiting' | 'stalled' | 'spinning';
 
 export type RunMode = 'text' | 'read' | 'tools';
+export type RunEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Filesystem/resource confinement for a run. Everything outside `writable` (and the provider's config dirs) is read-only. */
 export interface SandboxSpec {
@@ -32,6 +33,7 @@ export interface RunSpec {
   sandbox?: SandboxSpec;             // run inside bwrap (+ systemd-run limits); the runner adds the provider's own config dirs as writable
   claudeConfigDir?: string;          // CLAUDE_CONFIG_DIR for claude runs (from the account registry)
   codexHome?: string;                // CODEX_HOME for gpt runs (from the account registry)
+  effort?: RunEffort;                // claude --effort; gpt/mirai model_reasoning_effort; ignored elsewhere
   appendSystemFile?: string;         // claude: --append-system-prompt-file
   timeoutMs?: number;                // default 10 min; on expiry → cancel → status "timeout"
   startTimeoutMs?: number;           // default 90 s; no first progress → cancel → status "failed"

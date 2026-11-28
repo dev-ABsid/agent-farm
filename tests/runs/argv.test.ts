@@ -304,8 +304,24 @@ describe('buildArgv muse', () => {
     assert.equal(args[3], 'find X');
   });
 
-  it('tells Muse in read mode that it cannot see local files, and refuses tools mode', () => {
+  it('tells Muse in read mode that it cannot see local files; tools mode runs the VM coder', () => {
     assert.match(buildArgv(spec('read'), { home: '/home/u' }).args[3], /cannot see the local repository[\s\S]*find X$/);
-    assert.throws(() => buildArgv(spec('tools'), { home: '/home/u' }), /text-only/);
+    const tools = buildArgv({ ...spec('tools'), timeoutMs: 900_000 }, { home: '/home/u' });
+    assert.match(tools.args[1], /src\/runs\/muse-code\.ts$/);
+    assert.equal(tools.args[3], 'find X');
+    assert.equal(tools.env.MUSE_JOB, 'r');
+    assert.equal(tools.env.MUSE_MAX_MS, '900000');
+  });
+});
+
+describe('buildArgv effort', () => {
+  const base = { requestId: 'r', prompt: 'p', cwd: '/tmp', mode: 'text' } as const;
+  it('passes --effort to claude and model_reasoning_effort to gpt; omits it when unset', () => {
+    const c = buildArgv({ ...base, provider: 'claude', model: 'claude-haiku-5-5', accountId: 'claude:default', effort: 'low' }, { home: '/home/u' });
+    assert.equal(c.args[c.args.indexOf('--effort') + 1], 'low');
+    const g = buildArgv({ ...base, provider: 'gpt', model: 'gpt-6.1-terra', accountId: 'gpt:default', effort: 'medium' }, { home: '/home/u' });
+    assert.ok(g.args.includes('model_reasoning_effort=medium'));
+    const none = buildArgv({ ...base, provider: 'claude', model: 'claude-haiku-5-5', accountId: 'claude:default' }, { home: '/home/u' });
+    assert.equal(none.args.includes('--effort'), false);
   });
 });

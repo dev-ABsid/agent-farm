@@ -3,7 +3,7 @@
 //   farm start                                   run the daemon (http://localhost:4800)
 //   farm hooks install|uninstall|status [acct]   Claude Code hooks in every clausona profile
 //
-//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--mode tools|text] [--wait]
+//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--wait]
 //   farm run --provider cursor --model deepseek-v41-flash-1017-low --prompt "…"
 //   farm runs                                    list runs        · farm cancel <runId>
 //
@@ -93,7 +93,7 @@ async function run() {
   if (cmd === 'run') {
     const { f } = flags(argv.slice(1));
     const body: any = { cwd: process.cwd() };
-    for (const k of ['seat', 'provider', 'model', 'prompt', 'label', 'room', 'mode', 'account', 'requestId', 'bossKey', 'timeoutMs']) if (typeof f[k] === 'string') body[k === 'account' ? 'accountId' : k] = f[k];
+    for (const k of ['seat', 'provider', 'model', 'prompt', 'label', 'room', 'mode', 'account', 'requestId', 'bossKey', 'timeoutMs', 'effort']) if (typeof f[k] === 'string') body[k === 'account' ? 'accountId' : k] = f[k];
     if (typeof f.task === 'string') body.taskFile = f.task;
     if (typeof f.brief === 'string') body.briefFile = f.brief;
     const { run } = await api('POST', '/runs', body);

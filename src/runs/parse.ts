@@ -396,6 +396,7 @@ function parseMuse(obj: Record<string, unknown>): StreamUpdate[] {
   const type = str(obj.type);
   if (type === 'init') return [{ kind: 'init' }];
   if (type === 'text') return typeof obj.text === 'string' ? [{ kind: 'text.delta', text: obj.text }] : [];
+  if (type === 'progress') return [{ kind: 'thinking', ...(typeof obj.text === 'string' ? { text: obj.text } : {}) }];
   if (type === 'result') return [{ kind: 'result', text: typeof obj.text === 'string' ? obj.text : '' }];
   if (type === 'error') return [{ kind: 'error', error: str(obj.error) ?? 'error' }];
   return [];

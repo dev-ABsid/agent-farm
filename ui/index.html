@@ -1172,7 +1172,7 @@ function buildCity() {
 }
 
 // backup cell order: Claude accounts, GPT, GPT IR, AGY, AGY2, Cursor, anything else, GPT · Mirai last
-const ACC_RANK = id => /^claude[:-]/.test(id) ? 0 : /^gpt:default$/.test(id) ? 1 : /^gpt:/.test(id) ? 2 : /^agy:1$/.test(id) ? 3 : /^agy:2$/.test(id) ? 4 : id === "cursor" ? 5 : id === "mirai" ? 7 : 6;   // GPT · Mirai always last
+const ACC_RANK = id => /^claude[:-]/.test(id) ? 0 : /^gpt:default$/.test(id) ? 2 : /^gpt:/.test(id) ? 1 : /^agy:1$/.test(id) ? 3 : /^agy:2$/.test(id) ? 4 : id === "cursor" ? 5 : id === "mirai" ? 7 : 6;   // GPT · Mirai always last
 function buildAccounts() {
   $("#main-accounts").innerHTML = ""; $("#small-accounts").innerHTML = "";
   state.accounts.sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0) || ACC_RANK(a.id) - ACC_RANK(b.id) || a.id.localeCompare(b.id));
@@ -1186,7 +1186,7 @@ function buildAccounts() {
       const battCol = (key, lbl) => `<div class="vbatt-col" data-vb="${key}"><div class="vbatt-wrap"><div class="vbatt"><i class="vbfill"></i><span></span></div></div><div class="vb-lbl">${esc(lbl)}</div><div class="vb-rst"></div></div>`;
       el.innerHTML = `<div class="m-top"><span class="tag">MAIN</span><span class="m-name">${esc(acc.label)}</span><button class="breaker on" title="Breaker"></button></div>
         <div class="m-batts">${battCol("session", "5h")}${battCol("weekly", "Weekly")}${battCol("scoped", acc.scoped?.[0]?.label || "Scoped")}</div>
-        <div class="hr"><div class="hr-l"></div><div class="hr-r"><div class="hr-d"></div><div class="hr-n"><b class="ms-a"></b></div></div></div>
+        <div class="hr"><div class="hr-l"></div></div>
         <div class="feeds"><span>Backup cells feeding in</span><b class="fd"></b></div>`;
       const grabBatt = k => { const c = $(`[data-vb="${k}"]`, el); return { col: c, fill: $(".vbfill", c), pct: $(".vbatt span", c), lbl: $(".vb-lbl", c), rst: $(".vb-rst", c) }; };
       acctEls[acc.id] = { root: el, main: true,
@@ -1604,11 +1604,10 @@ function renderAccounts() {
         e.batts.scoped.lbl.textContent = sc.label;
         setBatt(e.batts.scoped, sc.used, "weekly", sc.resetAt, false);
       }
-      e.a.textContent = `${users} on it`;
       const hrm = hrInfo(acc, users);
       e.hr.className = `hr ${hrm.cls}`; e.hl.innerHTML = hrm.html;
       const dots = hrm.dots ? "<i></i>".repeat(Math.min(users, 24)) + "<i class=\"o\"></i>".repeat(Math.max(0, Math.min(hrm.H, 24 - Math.min(users, 24)))) + (users + hrm.H > 24 ? "<span>+</span>" : "") : "";
-      if (e.dotsHtml !== dots) { e.dotsHtml = dots; e.hd.innerHTML = dots; }
+      if (e.hd && e.dotsHtml !== dots) { e.dotsHtml = dots; e.hd.innerHTML = dots; }
       const backups = state.accounts.filter(a => !a.main && a.on);
       e.fd.textContent = `${backups.length}`;
     }
@@ -1957,10 +1956,10 @@ function bossCenter(bossId) {
 
 /* ============ vehicles: agents drive door to door along the roads ============ */
 let walkerRaf = null, lastTick = 0;
-const CAR_SPEED = 95;            // px/s cruising
+const CAR_SPEED = 120;           // px/s cruising
 const MAX_VEHICLES = 4;          // more than this at once → quiet route line instead
-const LANE = 3.5;                // keep to the right-hand side of the road
-const FOLLOW_GAP = 18;           // px between vehicles on the same road
+const LANE = 4.5;                // keep to the right-hand side of the road
+const FOLLOW_GAP = 26;           // px between vehicles on the same road
 const DEPART_GAP_MS = 650;       // stagger departures from the same door
 const lastDeparture = new Map(); // door key → ms
 const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -1969,16 +1968,24 @@ const angDelta = (a, b) => { let d = (b - a) % (2 * Math.PI); if (d > Math.PI) d
 function carSVG(a) {
   const boss = isBoss(a);
   const body = boss ? (TEAM_COLORS.includes(a.team) ? a.team : "#ffcf5a") : colorOf(a);
-  const L = boss ? 34 : 24, W = 13;
-  return `<svg class="car" viewBox="0 0 ${L} ${W}" width="${L}" height="${W}" aria-hidden="true">
-    <rect x=".5" y=".5" width="${L - 1}" height="${W - 1}" rx="4" fill="${body}" stroke="rgba(0,0,0,.35)"/>
-    <rect x="${L - 9}" y="2.2" width="4.2" height="${W - 4.4}" rx="1.4" fill="#cfe8ff" opacity=".85"/>
-    <rect x="${boss ? 7 : 4}" y="2.6" width="${boss ? 15 : 9}" height="${W - 5.2}" rx="2" fill="rgba(0,0,0,.28)"/>
-    ${boss ? `<path d="M12.5 4.2l1.6 1.6 1.6-1.9 1.6 1.9 1.6-1.6-.7 3.6h-5z" fill="#ffe58a"/>` : `<circle cx="${L / 2 - 1}" cy="${W / 2}" r="2.1" fill="#ffe1c4"/>`}
-    <circle cx="${L - 1.6}" cy="2.4" r="1.1" fill="#fffbe0"/><circle cx="${L - 1.6}" cy="${W - 2.4}" r="1.1" fill="#fffbe0"/>
-    <rect class="ind ind-l" x="${L - 3.4}" y=".2" width="2.6" height="1.6" rx=".6"/><rect class="ind ind-l" x=".8" y=".2" width="2.6" height="1.6" rx=".6"/>
-    <rect class="ind ind-r" x="${L - 3.4}" y="${W - 1.8}" width="2.6" height="1.6" rx=".6"/><rect class="ind ind-r" x=".8" y="${W - 1.8}" width="2.6" height="1.6" rx=".6"/>
-    <rect class="brake" x=".3" y="3" width="1.3" height="${W - 6}" rx=".5"/>
+  const stripe = boss ? "#ffe58a" : "rgba(255,255,255,.92)";
+  const L = boss ? 44 : 34, W = 16, m = W / 2, c0 = boss ? 12 : 10, c1 = boss ? 26 : 19;   // canopy span
+  const wheel = (x, y) => `<rect x="${x}" y="${y}" width="7" height="3.6" rx="1.3" fill="#0b0b10" stroke="#2a2a36" stroke-width=".5"/>`;
+  // Top-down sports car pointing right: wheels outside the body, fender bulges, glass canopy, stripes, rear wing.
+  return `<svg class="car" viewBox="-2 -2.5 ${L + 4} ${W + 5}" width="${L + 4}" height="${W + 5}" aria-hidden="true">
+    ${wheel(4.5, -1.8)}${wheel(4.5, W - 1.8)}${wheel(L - 12.5, -1.8)}${wheel(L - 12.5, W - 1.8)}
+    <path d="M3 4.2Q3 1.6 6.5 1.4L${c0} 1Q${(c0 + c1) / 2} 2.6 ${c1} 2.4L${L - 9} 1.4Q${L - .8} 3 ${L} ${m}Q${L - .8} ${W - 3} ${L - 9} ${W - 1.4}L${c1} ${W - 2.4}Q${(c0 + c1) / 2} ${W - 2.6} ${c0} ${W - 1}L6.5 ${W - 1.4}Q3 ${W - 1.6} 3 ${W - 4.2}Z" fill="${body}" stroke="rgba(0,0,0,.5)" stroke-width=".7"/>
+    <rect x="${c1 + 3}" y="${m - 2.4}" width="${L - c1 - 5}" height="1.2" fill="${stripe}"/><rect x="${c1 + 3}" y="${m + 1.2}" width="${L - c1 - 5}" height="1.2" fill="${stripe}"/>
+    <rect x="3.5" y="${m - 2.4}" width="${c0 - 5}" height="1.2" fill="${stripe}"/><rect x="3.5" y="${m + 1.2}" width="${c0 - 5}" height="1.2" fill="${stripe}"/>
+    <rect x="${c0}" y="3.8" width="${c1 - c0}" height="${W - 7.6}" rx="3.4" fill="rgba(8,12,28,.82)"/>
+    <path d="M${c1 - .5} 4Q${c1 + 3} ${m} ${c1 - .5} ${W - 4}L${c1 - 2.4} ${W - 4.6}Q${c1 - .6} ${m} ${c1 - 2.4} 4.6Z" fill="#a9d8ff" opacity=".95"/>
+    <path d="M${c0 + 1.5} 4.6Q${(c0 + c1) / 2} 3.9 ${c1 - 3} 4.6" fill="none" stroke="rgba(255,255,255,.45)" stroke-width=".6"/>
+    ${boss ? `<path d="M${L - 14} ${m - 2.4}l2.1 2.1 2.1-2.6 2.1 2.6 2.1-2.1-.9 4.6h-6.6z" fill="#ffe58a" stroke="rgba(0,0,0,.45)" stroke-width=".4"/>` : `<circle cx="${(c0 + c1) / 2 + .6}" cy="${m}" r="2.3" fill="${body}" stroke="#fff" stroke-width=".8"/>`}
+    <rect x="-1.6" y="-.6" width="3.2" height="${W + 1.2}" rx="1" fill="#111118" stroke="${body}" stroke-width=".5"/>
+    <path d="M${L - 4.2} 2.2L${L - 1.2} 4.4L${L - 3.4} 5Z" fill="#fffbe0"/><path d="M${L - 4.2} ${W - 2.2}L${L - 1.2} ${W - 4.4}L${L - 3.4} ${W - 5}Z" fill="#fffbe0"/>
+    <rect class="ind ind-l" x="${L - 7}" y="1" width="2.6" height="1.4" rx=".6"/><rect class="ind ind-l" x="3.2" y="1.8" width="2.4" height="1.4" rx=".6"/>
+    <rect class="ind ind-r" x="${L - 7}" y="${W - 2.4}" width="2.6" height="1.4" rx=".6"/><rect class="ind ind-r" x="3.2" y="${W - 3.2}" width="2.4" height="1.4" rx=".6"/>
+    <rect class="brake" x="2.6" y="3.2" width="1.2" height="3" rx=".5"/><rect class="brake" x="2.6" y="${W - 6.2}" width="1.2" height="3" rx=".5"/>
   </svg>`;
 }
 
