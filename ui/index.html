@@ -190,7 +190,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .cloud::before,.cloud::after{content:"";position:absolute;bottom:4px;border-radius:50%;background:inherit}
 .cloud::before{left:14%;width:34%;height:22px}.cloud::after{left:42%;width:40%;height:30px}
 @keyframes drift{from{transform:translateX(-160px)}to{transform:translateX(110vw)}}
-.far{display:none;position:absolute;left:0;bottom:14px;width:100%;height:90px;max-height:120px;opacity:.35;pointer-events:none}
 .city-title{position:absolute;top:16px;left:20px;z-index:4}
 .city-title h1{font-size:11px;letter-spacing:.32em;color:var(--muted);font-weight:600}
 .city-title p{font-family:var(--fun);font-size:19px;font-weight:600;margin-top:2px}
@@ -654,6 +653,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .vbadge{font-family:var(--mono);font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;flex:none}
 .vbadge.agree{color:var(--ok);background:rgba(52,224,168,.12);border:1px solid rgba(52,224,168,.4)}
 .vbadge.object{color:var(--bad);background:rgba(255,79,109,.12);border:1px solid rgba(255,79,109,.4)}
+.vbadge.none{color:var(--muted);background:rgba(140,160,255,.08);border:1px solid var(--line-2)}
 .vnote{color:var(--muted);word-break:break-word;flex:1;min-width:0}
 .vote-row.collapsible:not(.expanded) .vnote{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vote-row.collapsible.expanded{flex-wrap:wrap}
@@ -738,7 +738,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
       <div class="cloud" style="top:52px;width:120px;animation-duration:140s;animation-delay:-40s"></div>
       <div class="cloud" style="top:90px;width:90px;animation-duration:190s;animation-delay:-120s"></div>
     </div>
-    <svg class="far" id="far" viewBox="0 0 1600 120" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
     <div class="city-stage">
       <aside class="gridcol" aria-label="Power grid">
         <div class="gc-head"><span class="sign">⚡ POWER GRID</span><span class="gc-right"><span class="gc-sum" id="grid-sum"></span><button class="refresh" id="refresh-btn" title="Refresh usage for all accounts" aria-label="Refresh usage"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.6 2.5v3.2h-3.2"/></svg></button></span></div>
@@ -1214,13 +1213,6 @@ function buildSky() {
   const shadows = (n, a, b) => Array.from({ length: n }, () => `${Math.round(rand(0, 2400))}px ${Math.round(rand(0, 900))}px 0 ${Math.random() < .08 ? 1 : 0}px rgba(255,255,255,${rand(a, b).toFixed(2)})`).join(",");
   $("#stars").style.boxShadow = shadows(220, .15, .6);
   $("#stars2").style.boxShadow = shadows(70, .5, 1);
-  let svg = "";
-  for (let x = -20; x < 1600;) {
-    const w = rand(48, 120), h = rand(24, 86), r = Math.random() < .4 ? 6 : 2;
-    svg += `<rect x="${x.toFixed(0)}" y="${(120 - h).toFixed(0)}" width="${w.toFixed(0)}" height="${(h + 10).toFixed(0)}" rx="${r}" fill="#0a0c26"/>`;
-    x += w + rand(2, 14);
-  }
-  $("#far").innerHTML = svg;
 }
 
 function buildPicker() {
@@ -2506,7 +2498,17 @@ const AgentFarm = {
       buildAccounts();
       for (const rec of snap.agents.filter(r => r.isBoss)) applyFarmAgent(rec);
       for (const rec of snap.agents.filter(r => !r.isBoss)) applyFarmAgent(rec);
-      try { const r = await fetch("/api/meetings", { cache: "no-store" }); if (r.ok) { meetingsLive.clear(); for (const mm of (await r.json()).meetings || []) if (mm) upsertMeeting(mm); } } catch {}
+      try {
+        const r = await fetch("/api/meetings", { cache: "no-store" });
+        if (r.ok) {
+          meetingsLive.clear();
+          for (const mm of (await r.json()).meetings || []) if (mm) upsertMeeting(mm);
+          const all = [...meetingsLive.values()];
+          const want = new Set(all.filter(x => !TERMINAL.has(x.state)).map(x => x.config.id));
+          if (chatId) want.add(chatId); else if (all.length) want.add(all[all.length - 1].config.id);
+          await Promise.all([...want].map(ensureMeetingLoaded));
+        }
+      } catch {}
       renderAll(); drawWire(true);
       // let the snapshot + replayed events settle before live changes may animate
       hydTimer = setTimeout(() => { hydrated = true; }, 1200);
@@ -2515,7 +2517,21 @@ const AgentFarm = {
     let cursor = await load();
     setMode("LIVE", true);
     const es = new EventSource(`/events?after=${cursor}`);
-    const on = (type, fn) => es.addEventListener(type, e => { try { fn(JSON.parse(e.data)); renderAll(); } catch (err) { console.warn("bad event", type, err); } });
+    // While a resync reloads the snapshot, events queue; afterwards only those newer than the snapshot cursor apply.
+    let loading = false;
+    const queued = [];
+    const apply = (type, fn, id, data) => {
+      if (id && id <= cursor) return;   // already in the snapshot (or a replayed duplicate)
+      try { fn(data); } catch (err) { console.warn("bad event", type, err); }
+      if (id) cursor = id;
+    };
+    const on = (type, fn) => es.addEventListener(type, e => {
+      let data; try { data = JSON.parse(e.data); } catch (err) { console.warn("bad event", type, err); return; }
+      const id = Number(e.lastEventId) || 0;
+      if (loading) { queued.push({ type, fn, id, data }); return; }
+      apply(type, fn, id, data);
+      renderAll();
+    });
     on("agent.upsert", rec => applyFarmAgent(rec));
     on("agent.remove", ({ key }) => removeFarmAgent(key));
     on("account.update", acc => applyFarmAccount(acc, false));
@@ -2523,8 +2539,8 @@ const AgentFarm = {
     on("meeting.created", d => { meetingsLive.set(d.meetingId, { config: { id: d.meetingId, title: d.title, participants: d.participants, testers: d.testers }, state: "setup", round: 1, counted: 0, limit: 0, seats: {}, messages: [] });
       pushFeed("meet", `<b>Meeting</b> “${esc(d.title)}” opened with ${d.participants.map(p => esc(p.name)).join(", ")}`); if (!chatId || TERMINAL.has(meetingsLive.get(chatId)?.state)) chatId = d.meetingId; });
     on("meeting.message", d => { const mm = meetingsLive.get(d.meetingId); if (!mm) return; if (!mm.messages.some(x => x.seq === d.message.seq)) mm.messages.push(d.message);
-      if (d.message.kind === "plan") { const v = Number(d.message.meta?.version) || ((mm.plan?.version || 0) + 1); mm.plan = { version: v, text: d.message.text, votes: [], finalized: false, author: d.message.meta?.author || d.message.from }; }
-      else if (d.message.kind === "vote") { const v = Number(d.message.meta?.version) || mm.plan?.version || 1; const vote = d.message.meta?.vote === "agree" ? "agree" : "object";
+      if (d.message.kind === "plan") { const v = Number(d.message.meta?.version) || ((mm.plan?.version || 0) + 1); if (v >= (mm.plan?.version || 0) && !(mm.plan?.version === v && mm.plan.votes.length)) mm.plan = { version: v, text: d.message.text, votes: [], finalized: false, author: d.message.meta?.author || d.message.from }; }
+      else if (d.message.kind === "vote") { const v = Number(d.message.meta?.version) || mm.plan?.version || 1; const vote = voteOf(d.message.meta?.vote);
         if (mm.plan && mm.plan.version === v) { const idx = mm.plan.votes.findIndex(x => x.seat === d.message.from); const rec = { seat: d.message.from, vote, note: d.message.text || "" }; if (idx >= 0) mm.plan.votes[idx] = rec; else mm.plan.votes.push(rec); } }
       const st = mm.seats[d.message.from]; if (st) { st.state = "idle"; st.draft = ""; } });
     on("meeting.state", d => { const mm = meetingsLive.get(d.meetingId); if (!mm) return; Object.assign(mm, { state: d.state, round: d.round, counted: d.counted, limit: d.limit, holdReason: d.holdReason });
@@ -2532,7 +2548,15 @@ const AgentFarm = {
       if (d.state === "limit") pushFeed("warn", `<b>Meeting</b> “${esc(mm.config.title)}” reached its round ${esc(d.round)} limit — on hold for the boss`); });
     on("meeting.digest", d => { const mm = meetingsLive.get(d.meetingId); if (mm && d.digest?.draft) mm.draft = d.digest.draft; });
     es.addEventListener("meeting.seat", e => { try { const d = JSON.parse(e.data); const mm = meetingsLive.get(d.meetingId); if (!mm) return; mm.seats[d.seat.id] = d.seat; renderChat(); renderMeetingLive(); } catch {} });
-    es.addEventListener("resync", async () => { cursor = await load(); });
+    es.addEventListener("resync", async () => {
+      loading = true;
+      try { cursor = await load(); }
+      finally {
+        loading = false;
+        for (const q of queued.splice(0).sort((a, b) => a.id - b.id)) apply(q.type, q.fn, q.id, q.data);
+        renderAll();
+      }
+    });
     es.onerror = () => setMode("RECONNECTING…", false);
     es.onopen = () => setMode("LIVE", true);
     return es;
@@ -2673,6 +2697,11 @@ function applyFarmAccount(acc, quiet) {
 const meetingsLive = new Map();   // id → { config, state, holdReason, round, counted, limit, seats: {id→SeatStatus}, messages: [] }
 let chatId = null, chatOpen = false;
 const TERMINAL = new Set(["wrapped", "ended", "finalized"]);
+// Same vote reading as the engine and outcome.md: a failed vote turn is "none" (no vote), never an objection.
+const voteOf = v => v === "agree" ? "agree" : v === "none" ? "none" : "object";
+const VOTE_BADGE = { agree: "✓ AGREE", object: "✗ OBJECT", none: "– NO VOTE" };
+const VOTE_ICON = { agree: "✓", object: "✗", none: "–" };
+const VOTE_TXT = { agree: "Agreed", object: "Objected", none: "No vote" };
 const STATE_LABELS = { signoff: "SIGN-OFF", finalized: "FINALIZED" };
 const SEAT_ST = { idle: "listening", queued: "queued", thinking: "thinking…", reading: "reading", typing: "typing…", "running-tests": "running tests", done: "listening", timeout: "timed out", error: "error" };
 const seatProv = sp => sp === "agy2" ? "agy" : sp;
@@ -2680,7 +2709,18 @@ function upsertMeeting(snap) {
   const id = snap.config.id;
   const cur = meetingsLive.get(id) || { seats: {}, messages: [] };
   const seats = {}; for (const s of snap.seats || []) seats[s.id] = s;
-  meetingsLive.set(id, { ...cur, ...snap, seats: { ...cur.seats, ...seats }, messages: snap.messages || cur.messages });
+  meetingsLive.set(id, { ...cur, ...snap, seats: { ...cur.seats, ...seats }, messages: snap.messages || cur.messages, partial: snap.messages ? false : (cur.partial ?? !!snap.partial) });
+}
+// The meeting list carries summaries; fetch a transcript the first time a meeting is shown.
+async function ensureMeetingLoaded(id) {
+  const mm = id && meetingsLive.get(id);
+  if (!mm || !mm.partial || mm.loading) return;
+  mm.loading = true;
+  try {
+    const r = await fetch(`/api/meetings/${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (r.ok) { const { meeting } = await r.json(); if (meeting) upsertMeeting(meeting); }
+  } catch { /* stays partial; retried next time */ }
+  finally { const cur = meetingsLive.get(id); if (cur) cur.loading = false; renderChat(); renderMeetingLive(); }
 }
 function activeMeeting() {
   if (chatId && meetingsLive.has(chatId)) return meetingsLive.get(chatId);
@@ -2886,8 +2926,8 @@ function renderChat() {
       else {
         if (!se.voteEl) { se.voteEl = document.createElement("span"); se.el.prepend(se.voteEl); }
         se.voteEl.className = `svote ${v.vote}`;
-        se.voteEl.title = `${v.vote === "agree" ? "Agreed" : "Objected"}${v.note ? ": " + v.note : ""}`;
-        se.voteEl.textContent = v.vote === "agree" ? "✓" : "✗";
+        se.voteEl.title = `${VOTE_TXT[v.vote]}${v.note ? ": " + v.note : ""}`;
+        se.voteEl.textContent = VOTE_ICON[v.vote];
       }
     }
   }
@@ -2923,14 +2963,14 @@ function renderChat() {
   const insertMsgNode = el => { const ref = firstTypingNode(); if (ref) list.insertBefore(el, ref); else list.appendChild(el); };
   const isLongText = (txt, chars, lines) => txt.length > chars || (txt.match(/\n/g)?.length || 0) >= lines;
   const makeVoteNode = vm => {
-    const ok = vm.meta?.vote === "agree";
+    const kind = voteOf(vm.meta?.vote), ok = kind === "agree";
     const note = vm.text || "";
-    const isObj = vm.meta?.vote !== "agree";
+    const isObj = kind === "object";
     const collapsible = !isObj && note && isLongText(note, 48, 1);   // OBJECT notes always render in full
     const expanded = collapsible && view.expanded.has(vm.seq);
     const cls = `vote-row${isObj ? " object" : ""}${collapsible ? " collapsible" : ""}${expanded ? " expanded" : ""}`;
     const btn = collapsible ? `<button class="msg-more" type="button" data-toggle-seq="${esc(vm.seq)}" data-more="view note">${expanded ? "view less" : "view note"}</button>` : "";
-    const el = makeNode(`<div class="${cls}"><span class="vbadge ${ok ? "agree" : "object"}">${ok ? "✓ AGREE" : "✗ OBJECT"}</span><b style="color:${colorOf2(m, vm.from)}">${esc(nameOf(m, vm.from))}</b>${note ? `<span class="vnote">${esc(note)}</span>` : ""}${btn}</div>`);
+    const el = makeNode(`<div class="${cls}"><span class="vbadge ${kind}">${VOTE_BADGE[kind]}</span><b style="color:${colorOf2(m, vm.from)}">${esc(nameOf(m, vm.from))}</b>${note ? `<span class="vnote">${esc(note)}</span>` : ""}${btn}</div>`);
     return el;
   };
 
@@ -2997,7 +3037,7 @@ function renderChat() {
     pe.el.querySelector(".plan-hd span").textContent = `${final ? "📋 Final document" : "📋 Outcome"} v${v} · ${m.config.outcome || "plan"} · by ${m.plan?.version === v ? (m.plan.author || "host") : (m.messages.find(x => x.kind === "plan" && Number(x.meta?.version) === v)?.from || "host")}`;
     pe.dissentEl.innerHTML = final && m.plan.dissent?.length ? `<b>Dissent</b>${m.plan.dissent.map(d => `<div>@${esc(d.seat)}: ${esc(d.note)}</div>`).join("")}` : "";
     const latest = new Map();
-    for (const x of m.messages) if (x.kind === "vote" && (Number(x.meta?.version) || view.lastPlanV) === v) latest.set(x.from, x.meta?.vote === "agree" ? "agree" : "object");
+    for (const x of m.messages) if (x.kind === "vote" && (Number(x.meta?.version) || view.lastPlanV) === v) latest.set(x.from, voteOf(x.meta?.vote));
     const ag = [...latest.values()].filter(x => x === "agree").length, ob = latest.size - ag;
     const waiting = m.config.participants.filter(p => !latest.has(p.id));
     const key = `${ag}:${ob}:${waiting.map(p => p.id).join(",")}`;
@@ -3130,8 +3170,8 @@ function renderMeetingLive() {
       }
       setBubble(e.bkey, ss.state === "typing" ? (ss.draft || "…").slice(-38) : ss.state === "running-tests" ? "🧪 running tests" : ss.state === "reading" ? "reading…" : "");
       const vote = !tbl.m.config.testers.some(x => x.id === sx.id) && tbl.m.plan?.votes?.find(x => x.seat === sx.id);
-      e.fixed = vote && (tbl.m.state === "signoff" || tbl.m.state === "finalized") ? (vote.vote === "agree" ? "✓ AGREE" : `✗ OBJECT${vote.note ? ": " + vote.note : ""}`) : "";
-      e.fixedCls = vote?.vote === "agree" ? "ok" : "bad";
+      e.fixed = vote && (tbl.m.state === "signoff" || tbl.m.state === "finalized") ? (vote.vote === "object" ? `✗ OBJECT${vote.note ? ": " + vote.note : ""}` : VOTE_BADGE[vote.vote]) : "";
+      e.fixedCls = vote?.vote === "agree" ? "ok" : vote?.vote === "none" ? "" : "bad";
     }
     const held = on && (tbl.m.state === "on_hold" || tbl.m.state === "limit");
     const tag = $(".hold-tag", tblEl), tagTxt = held ? `⏸ held: waiting for host${tbl.m.state === "on_hold" && tbl.m.holdReason ? " — " + tbl.m.holdReason : tbl.m.state === "limit" ? " — limit reached" : ""}` : "";
@@ -3165,7 +3205,7 @@ async function meetingCommand(cmd) {
 }
 $("#meet-btn").addEventListener("click", () => chatOpen ? closeChat() : openChat());
 $("#chat-close").addEventListener("click", closeChat);
-document.addEventListener("click", e => { const ms = typeof LIVE !== "undefined" && LIVE && e.target.closest(".mseat[data-seat]"); if (ms) { chatId = ms.dataset.meet; toggleFocus(ms.dataset.seat); return; } });
+document.addEventListener("click", e => { const ms = typeof LIVE !== "undefined" && LIVE && e.target.closest(".mseat[data-seat]"); if (ms) { chatId = ms.dataset.meet; ensureMeetingLoaded(chatId); toggleFocus(ms.dataset.seat); return; } });
 document.addEventListener("click", e => { if (typeof LIVE !== "undefined" && LIVE && e.target.closest("#room-meeting") && !e.target.closest(".mseat:not(.empty)")) openChat(); });
 $("#chat").addEventListener("click", e => {
   const tog = e.target.closest("[data-toggle-seq]");
@@ -3193,7 +3233,7 @@ $("#chat").addEventListener("click", e => {
   }
   const cs = e.target.closest(".cseat[data-seat]"); if (cs) return toggleFocus(cs.dataset.seat);
   const b = e.target.closest("[data-mcmd]"); if (b) return meetingCommand({ type: b.dataset.mcmd });
-  const s = e.target.closest("[data-meet]"); if (s) { chatId = s.dataset.meet; renderChat(); renderMeetingLive(); }
+  const s = e.target.closest("[data-meet]"); if (s) { chatId = s.dataset.meet; renderChat(); renderMeetingLive(); ensureMeetingLoaded(chatId); }
 });
 async function sendChat() {
   const t = $("#chat-input").value.trim(); if (!t) return;

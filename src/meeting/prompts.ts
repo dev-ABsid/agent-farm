@@ -107,7 +107,7 @@ ${ctx.summary || '(none)'}
 Recent messages:
 ${formatMessages(ctx.recent)}
 Proposed plan (v${ctx.version}):
-${ctx.plan.slice(0, 8_000)}`;
+${ctx.plan}`;
   },
 
   draft(cfg, seat, { request, summary }) {

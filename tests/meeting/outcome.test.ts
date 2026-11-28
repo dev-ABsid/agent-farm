@@ -28,7 +28,7 @@ describe('renderOutcome', () => {
   it('puts the document first, then votes, dissent, test evidence and meeting facts', () => {
     const md = renderOutcome(snap(), new Date('2026-11-28T10:00:00Z'));
     assert.match(md, /^# Fix stderr buffer/);
-    assert.match(md, /\*\*Bug fix\*\* · v2 · agreed with 1 dissent · written by the host/);
+    assert.match(md, /\*\*Bug fix\*\* · v2 · finalized · 1 agreed · 1 objected · 1 no vote · written by the host/);
     assert.ok(md.indexOf('## Outcome') < md.indexOf('## Votes'));
     assert.match(md, /\| deepseek \| deepseek-v41 \| OBJECT \| keep a marker \|/);
     assert.match(md, /## Dissent\n\n- \*\*deepseek:\*\* keep a marker\n/);
@@ -37,9 +37,12 @@ describe('renderOutcome', () => {
     assert.match(md, /1 discussion messages · 1 test results · 1 round · 2 document versions/);
   });
 
-  it('says unanimous and names a fallback drafter', () => {
-    const md = renderOutcome(snap({ dissent: [], author: 'sonnet-ir' }), new Date());
+  it('says unanimous only when every participant agreed, and names a fallback drafter', () => {
+    const md = renderOutcome(snap({ dissent: [], author: 'sonnet-ir', votes: [{ seat: 'haiku', vote: 'agree', note: '' }, { seat: 'deepseek', vote: 'agree', note: '' }] }), new Date());
     assert.match(md, /agreed by all participants · written by sonnet-ir/);
     assert.doesNotMatch(md, /## Dissent/);
+    const noVote = renderOutcome(snap({ dissent: [], votes: [{ seat: 'haiku', vote: 'agree', note: '' }, { seat: 'deepseek', vote: 'none', note: 'no vote (timeout)' }] }), new Date());
+    assert.match(noVote, /finalized · 1 agreed · 1 no vote/);
+    assert.doesNotMatch(noVote, /agreed by all/);
   });
 });

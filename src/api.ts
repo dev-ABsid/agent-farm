@@ -125,7 +125,8 @@ export function createApi(d: ApiDeps) {
 
     // ───── meetings ─────
     if (seg[0] === 'meetings') {
-      if (method === 'GET' && seg.length === 1) return ok({ meetings: d.engine.list().map((m) => d.engine.get(m.id)) });
+      // Summaries only: the board fetches a full transcript per meeting when it needs one.
+      if (method === 'GET' && seg.length === 1) return ok({ meetings: d.engine.list().map((m) => listEntry(d.engine.get(m.id))) });
       if (method === 'POST' && seg.length === 1) {
         if (!b.title || !b.agenda) return bad('title and agenda are required');
         const taken = new Set<string>(['host', 'user', 'system']);
@@ -187,6 +188,12 @@ export function createApi(d: ApiDeps) {
     }
     return bad('not found', 404);
   };
+}
+
+function listEntry(m: ReturnType<MeetingEngine['get']>) {
+  if (!m) return null;
+  const { messages, summary: _summary, ...rest } = m;
+  return { ...rest, messageCount: messages.length, partial: true };
 }
 
 function summaryOf(m: ReturnType<MeetingEngine['get']>) {

@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCb);
 
-export const SCRATCH_ROOT = process.env.FARM_SCRATCH || join(homedir(), 'Documents/tmp/farm-worktrees');
+export const SCRATCH_ROOT = process.env.FARM_SCRATCH || join(process.env.FARM_HOME || join(homedir(), '.agent-farm'), 'worktrees');
 const SKIP = new Set(['.git', 'node_modules', '.farm', 'dist', 'build', '.next', 'coverage']);
 const DEP_DIRS = ['node_modules', '.venv', 'venv'];
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;

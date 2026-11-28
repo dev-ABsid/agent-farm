@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile as execFileCb } from 'node:child_process';
@@ -7,7 +9,7 @@ import { promisify } from 'node:util';
 
 const execFile = promisify(execFileCb);
 
-const TEST_ROOT = '/home/ab/Documents/tmp/agent-farm/test-tmp';
+const TEST_ROOT = join(tmpdir(), `agent-farm-worktree-test-${process.pid}`);
 const SCRATCH_DIR = path.join(TEST_ROOT, 'scratch');
 process.env.FARM_SCRATCH = SCRATCH_DIR;
 

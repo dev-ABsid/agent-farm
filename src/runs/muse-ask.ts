@@ -8,7 +8,9 @@ const MAX_MS = Number(process.env.MUSE_MAX_MS || 600_000);
 const POLL_MS = 5_000;
 
 async function main() {
-  const prompt = process.argv.slice(process.argv.indexOf('--') + 1).join(' ');
+  const sep = process.argv.indexOf('--');
+  if (sep < 0) throw new Error('usage: <script> -- <prompt>');
+  const prompt = process.argv.slice(sep + 1).join(' ');
   if (!prompt.trim()) throw new Error('no prompt');
   emit({ type: 'init' });
   const t = await newThread();
@@ -28,4 +30,7 @@ async function main() {
   await archive(t);
 }
 
-main().catch((err) => { emit({ type: 'error', error: err instanceof Error ? err.message : String(err) }); process.exit(1); });
+// Only when executed as a script, never on import (importing must not upload or send anything).
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => { emit({ type: 'error', error: err instanceof Error ? err.message : String(err) }); process.exit(1); });
+}

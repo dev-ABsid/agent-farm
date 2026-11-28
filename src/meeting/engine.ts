@@ -28,6 +28,8 @@ const SUMMARY_MIN_FOR_BOUNDARY = 3;
 const RECENT_LIMIT = 6;
 const CONSECUTIVE_FAIL_LIMIT = 3;
 const SUMMARY_MAX_BATCH = 30;
+// Reviewers get the whole plan in their prompt (CLI prompts are capped at 100 KB), so plans must fit.
+const MAX_PLAN_CHARS = 60_000;
 const DEFAULT_DRAFT_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_REVISIONS = 3;
 const MAX_TIMER_MS = 2_000_000_000;
@@ -651,7 +653,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     extra: { pendingDigestReason?: 'hold' | 'limit'; pendingWrap?: boolean },
   ): SummaryLaunchSpec | undefined {
     const seat = summarizerSeatFor(row);
-    const batch = db.getSummarySourceSince(row.id, row.lastSummarizedSeq).slice(-SUMMARY_MAX_BATCH);
+    // Oldest first: the next pass picks up where this batch ends, so no message is skipped.
+    const batch = db.getSummarySourceSince(row.id, row.lastSummarizedSeq).slice(0, SUMMARY_MAX_BATCH);
     if (!seat || batch.length === 0) return undefined;
     const upToSeq = batch[batch.length - 1].seq;
     row.summaryAttemptedSeq = Math.max(row.summaryAttemptedSeq, upToSeq);
@@ -1344,9 +1347,9 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
         const messages = db.getMessages(meetingId);
         const { seat, nextRrIndex } = pickNextSpeaker(row, messages);
-        const question = row.pendingHost.length > 0
-          ? row.pendingHost.map((p) => p.text).join('\n')
-          : undefined;
+        // A seat answers only questions addressed to it (or to everyone); others stay queued for their addressee.
+        const mine = row.pendingHost.filter((p) => !p.to || resolveSeatId(row.config.participants, p.to) === seat.id);
+        const question = mine.length > 0 ? mine.map((p) => p.text).join('\n') : undefined;
         const recent = buildTurnRecentMessages(messages);
         const prompt = deps.prompts.turn(row.config, seat, {
           summary: row.summary,
@@ -1358,7 +1361,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         });
 
         row.rrIndex = nextRrIndex;
-        row.pendingHost = [];
+        row.pendingHost = row.pendingHost.filter((p) => !mine.includes(p));
         row.updatedAt = now();
 
         const events: MeetingEvent[] = [];
@@ -2276,7 +2279,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
         const current = turn.cancelled || row.state !== 'drafting' || row.draft?.version !== turn.planVersion;
         const text = res.text.trim();
-        if (current || !res.ok || !text) {
+        const tooLong = text.length > MAX_PLAN_CHARS;
+        if (current || !res.ok || !text || tooLong) {
           const note = db.appendMessage(row.id, {
             from: turn.seat.id,
             kind: 'note',
@@ -2284,7 +2288,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             ts,
             round: row.round,
             counted: false,
-            meta: current ? { late: true } : { failed: true, draft: true, error: res.error },
+            meta: current ? { late: true } : { failed: true, draft: true, error: tooLong ? `draft is ${text.length} characters (max ${MAX_PLAN_CHARS})` : res.error },
           });
           events.push({ type: 'message', meetingId: row.id, message: note });
           if (!current) postDraftOverdue(row, events, ts, 'draft overdue: the fallback drafter failed', true);
@@ -2665,6 +2669,10 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             case 'propose': {
               if (!PROPOSE_LEGAL_STATES.has(row.state)) {
                 result = illegal();
+                break;
+              }
+              if (cmd.text.length > MAX_PLAN_CHARS) {
+                result = illegal(`plan is ${cmd.text.length} characters; reviewers must see all of it, so keep it under ${MAX_PLAN_CHARS}`);
                 break;
               }
               const nextVersion = applyProposal(row, cmd.text, 'host', ts, events);

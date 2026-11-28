@@ -3,7 +3,7 @@
 // Nothing runs on this machine except packing; the patch is never applied automatically.
 // Prints JSON lines like muse-ask.ts, plus {"type":"progress","text"} heartbeats.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { archive, emit, history, muse, museFs, newThread, repliesAfter, sleep, type Msg } from './muse-lib.ts';
@@ -34,19 +34,20 @@ function denied(cwd: string): string | undefined {
   return deny.map((d: string) => resolve(d.replace(/^~(?=\/|$)/, homedir()))).find((d) => abs === d || abs.startsWith(d + sep));
 }
 
+// Exactly which files may leave this machine: git's own list (tracked + untracked-but-not-ignored), or an explicit
+// manifest (.farm/muse-include, one path per line) for non-git projects. Secrets and big files are always dropped.
 async function listFiles(cwd: string): Promise<string[]> {
   let files: string[];
-  try {
-    files = (await run('git', ['ls-files', '-z', '-co', '--exclude-standard'], cwd)).split('\0').filter(Boolean);
-  } catch {
-    files = [];
-    const walk = (dir: string) => {
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
-        if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(join(dir, e.name)); }
-        else if (e.isFile()) files.push(relative(cwd, join(dir, e.name)));
-      }
-    };
-    walk(cwd);
+  const manifest = join(cwd, '.farm', 'muse-include');
+  if (existsSync(manifest)) {
+    files = readFileSync(manifest, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+      .map((f) => relative(cwd, resolve(cwd, f))).filter((f) => f && !f.startsWith('..'));
+  } else {
+    try {
+      files = (await run('git', ['ls-files', '-z', '-co', '--exclude-standard'], cwd)).split('\0').filter(Boolean);
+    } catch {
+      throw new Error(`${cwd} is not a git repository: list the files Muse may receive in .farm/muse-include (one path per line)`);
+    }
   }
   return files.filter((f) => {
     if (f.split('/').some((p) => SKIP_DIRS.has(p)) || SECRET.test(f)) return false;
@@ -73,7 +74,9 @@ echo "recorded: $(wc -c < "$J/result.patch") bytes of changes"
 }
 
 async function main() {
-  const prompt = process.argv.slice(process.argv.indexOf('--') + 1).join(' ').trim();
+  const sep = process.argv.indexOf('--');
+  if (sep < 0) throw new Error('usage: <script> -- <prompt>');
+  const prompt = process.argv.slice(sep + 1).join(' ').trim();
   if (!prompt) throw new Error('no prompt');
   const cwd = process.cwd();
   const blocked = denied(cwd);
@@ -85,6 +88,11 @@ async function main() {
   // 1. pack
   const files = await listFiles(cwd);
   if (!files.length) throw new Error('nothing to send: no files found');
+  // Record exactly what leaves this machine before anything is uploaded.
+  const out = join(cwd, '.farm', 'muse-runs', job);
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, 'uploaded.txt'), files.join('\n') + '\n');
+  let uploaded = false;
   const work = join(tmpdir(), `farm-muse-${job}`);
   mkdirSync(work, { recursive: true });
   try {
@@ -98,6 +106,7 @@ async function main() {
 
     // 2. upload
     await museFs(['delete', R]).catch(() => {});
+    uploaded = true;
     await museFs(['upload', tgz, `${R}/repo.tgz`]);
     await museFs(['upload', join(work, 'setup.sh'), `${R}/setup.sh`]);
     await museFs(['upload', join(work, 'finish.sh'), `${R}/finish.sh`]);
@@ -141,8 +150,7 @@ ${prompt}
     if (!recorded) throw new Error(`Muse did not record its changes within ${Math.round(MAX_MS / 60_000)} min (no done.json). Last reply: ${(texts.at(-1) ?? 'none').slice(0, 300)}`);
 
     // 5. download for review; never applied automatically
-    const out = join(cwd, '.farm', 'muse-runs', job);
-    mkdirSync(out, { recursive: true });
+
     await museFs(['download', `${R}/result.patch`, join(out, 'result.patch')]);
     await museFs(['download', `${R}/result.stat`, join(out, 'result.stat')]).catch(() => {});
     const summary = texts.join('\n\n').replace(DONE, '').trim();
@@ -156,7 +164,6 @@ ${prompt}
         : 'not a git repo: review and apply by hand';
     }
     const stat = existsSync(join(out, 'result.stat')) ? readFileSync(join(out, 'result.stat'), 'utf8').trim() : '';
-    await museFs(['delete', R]).catch(() => {});
     await archive(t);
     emit({ type: 'result', text: [
       summary || '(Muse sent no summary)', '',
@@ -165,7 +172,12 @@ ${prompt}
     ].join('\n').trim() });
   } finally {
     rmSync(work, { recursive: true, force: true });
+    // Remove the project copy from Muse's VM on success and failure alike.
+    if (uploaded) await museFs(['delete', R], 120_000).catch((e: Error) => emit({ type: 'progress', text: `could not remove ${J} from Muse's VM: ${e.message}` }));
   }
 }
 
-main().catch((err) => { emit({ type: 'error', error: err instanceof Error ? err.message : String(err) }); process.exit(1); });
+// Only when executed as a script, never on import (importing must not upload or send anything).
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => { emit({ type: 'error', error: err instanceof Error ? err.message : String(err) }); process.exit(1); });
+}

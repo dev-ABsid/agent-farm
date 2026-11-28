@@ -28,6 +28,7 @@ const DEFAULT_CB_THRESHOLD = 3;
 const DEFAULT_CB_WINDOW_MS = 600_000;
 const DEFAULT_CB_COOLDOWN_MS = 300_000;
 
+const MAX_FINISHED_RUNS = 300;
 const CANCEL_ESCALATE_MS = 3_000;
 const EXIT_GRACE_MS = 500;
 const REAP_KILL_MS = 2_000;
@@ -1082,7 +1083,21 @@ export const createRunner: CreateRunner = ({
     return cloneRecord(record);
   }
 
+  // Keep only the most recent finished runs (and their resolved retry chains); running runs are never dropped.
+  function pruneFinished(): void {
+    const finished = [...runs.entries()].filter(([, e]) => e.finalized);
+    for (const [id, e] of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_RUNS))) {
+      const chain = chains.get(e.record.retryOf ?? id);
+      if (chain && !chain.resolved) continue;
+      runs.delete(id);
+    }
+    for (const [origId, chain] of chains) {
+      if (chain.resolved && !runs.has(chain.latestId) && !runs.has(origId)) chains.delete(origId);
+    }
+  }
+
   function start(spec: RunSpec): RunRecord {
+    pruneFinished();
     return startInternal(spec, 1, undefined);
   }
 

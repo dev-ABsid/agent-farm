@@ -1205,7 +1205,7 @@ describe('meeting engine', () => {
     await engine.shutdown();
   });
 
-  it('S2c: prompts.signoff includes agenda, role, summary, recent messages, and truncates plan at 8000 chars', () => {
+  it('S2c: prompts.signoff includes agenda, role, summary, recent messages, and gives reviewers the whole plan', () => {
     const cfg = makeConfig();
     const seat = cfg.participants[0];
     const longPlan = 'X'.repeat(9000);
@@ -1220,7 +1220,51 @@ describe('meeting engine', () => {
     assert.match(out, /version 2/);
     assert.match(out, /Key agreement on LRU/);
     assert.match(out, /\[#1 bob\] Ship it/);
-    assert.ok(!out.includes('X'.repeat(8001)));
-    assert.ok(out.includes('X'.repeat(8000)));
+    assert.ok(out.includes('X'.repeat(9000)));
+  });
+});
+
+describe('review fixes', () => {
+  it('a directed host question reaches only its addressee; others stay queued for theirs', async () => {
+    const clock = createFakeClock();
+    const runner = createFakeRunner();
+    runner.setDefaultHandler(() => ({ result: { ok: true, text: 'noted' } }));
+    const prompts = createFakePrompts();
+    const engine = createMeetingEngine({ dbPath: ':memory:', runner, prompts, now: clock.now });
+    for (const id of ['alice', 'bob', 'carol']) runner.queueReply(id, { result: { ok: true, text: `blind ${id}` } });
+    const firstOpen = runner.queueDeferred('alice');
+    engine.create(makeConfig({ testers: [], rounds: [40] }));
+    engine.command('m1', 'start', { type: 'start' });
+    await firstOpen.waitStarted;                     // meeting is open with alice's turn in flight
+    assert.equal(engine.command('m1', 'hold', { type: 'hold' }).ok, true);
+    firstOpen.resolve({ ok: true, text: 'alice speaks' });
+    await waitFor(() => engine.get('m1')?.state === 'on_hold' && engine.get('m1')?.inFlight === 0);
+    assert.equal(engine.command('m1', 'q-bob', { type: 'say', from: 'host', to: 'bob', text: 'Q-for-bob' }).ok, true);
+    assert.equal(engine.command('m1', 'q-carol', { type: 'say', from: 'host', to: 'carol', text: 'Q-for-carol' }).ok, true);
+    engine.command('m1', 'resume', { type: 'resume' });
+    await waitFor(() => prompts.turnContexts.some((c) => c.question?.includes('Q-for-carol')));
+    const withQ = prompts.turnContexts.filter((c) => c.question);
+    const bobQ = withQ.find((c) => c.question!.includes('Q-for-bob'))!;
+    const carolQ = withQ.find((c) => c.question!.includes('Q-for-carol'))!;
+    assert.equal(bobQ.seatId, 'bob');
+    assert.ok(!bobQ.question!.includes('Q-for-carol'));
+    assert.equal(carolQ.seatId, 'carol');
+    assert.ok(!carolQ.question!.includes('Q-for-bob'));
+    await engine.shutdown();
+  });
+
+  it('refuses a proposal too long for reviewers to see in full', async () => {
+    const clock = createFakeClock();
+    const runner = createFakeRunner();
+    runner.setDefaultHandler(() => ({ result: { ok: true, text: 'ok [ready]' } }));
+    const engine = createMeetingEngine({ dbPath: ':memory:', runner, prompts: createFakePrompts(), now: clock.now });
+    engine.create(makeConfig({ testers: [], rounds: [40] }));
+    engine.command('m1', 'start', { type: 'start' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    const res = engine.command('m1', 'p-long', { type: 'propose', text: 'x'.repeat(60_001) });
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? '', /reviewers must see all of it/);
+    assert.equal(engine.command('m1', 'p-ok', { type: 'propose', text: 'short plan' }).ok, true);
+    await engine.shutdown();
   });
 });

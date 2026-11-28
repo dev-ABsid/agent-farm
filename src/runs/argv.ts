@@ -119,7 +119,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
     }
 
     case 'gpt': {
-      const codexBin = '/home/ab/.nvm/versions/node/v22.23.5/bin/codex';
+      // npm installs codex next to the node that runs farmd; CODEX_BIN overrides.
+      const codexBin = process.env.CODEX_BIN || path.join(path.dirname(process.execPath), 'codex');
       const codexDir = path.dirname(codexBin);
       const curPath = process.env.PATH || '';
       env.PATH = curPath ? `${codexDir}${path.delimiter}${curPath}` : codexDir;

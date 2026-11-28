@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildArgv } from '../../src/runs/argv.ts';
@@ -263,7 +264,7 @@ describe('buildArgv', () => {
 
 describe('buildArgv gpt', () => {
   it('pins openai provider, CODEX_HOME and PATH', () => {
-    const bin = '/home/ab/.nvm/versions/node/v22.23.5/bin';
+    const bin = path.dirname(process.execPath);
     const a = buildArgv(makeSpec({ provider: 'gpt', mode: 'tools', accountId: 'gpt:ir', codexHome: '/h/.codex-ir' }), { home: HOME });
     assert.equal(a.cmd, `${bin}/codex`);
     assert.deepEqual(a.args, ['exec', '--json', '-c', 'model_provider="openai"', '-m', 'test-model', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', '/tmp/work', 'hello world']);

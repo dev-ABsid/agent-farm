@@ -21,6 +21,14 @@ function testEvidence(messages: MeetingMessage[]): string[] {
   });
 }
 
+/** Finalized is not the same as unanimous: count each kind of vote. */
+function verdict(votes: { vote: string }[], participants: number): string {
+  const n = (v: string) => votes.filter((x) => x.vote === v).length;
+  const agree = n('agree'), object = n('object'), none = n('none'), missing = Math.max(0, participants - votes.length);
+  if (agree === participants) return 'agreed by all participants';
+  return ['finalized', `${agree} agreed`, object && `${object} objected`, none + missing && `${none + missing} no vote`].filter(Boolean).join(' · ');
+}
+
 export function renderOutcome(snap: MeetingSnapshot, at: Date): string {
   const plan = snap.plan!;
   const cfg = snap.config;
@@ -33,7 +41,7 @@ export function renderOutcome(snap: MeetingSnapshot, at: Date): string {
   return [
     `# ${cfg.title}`,
     '',
-    `**${LABEL[kind]}** · v${plan.version} · ${dissent.length ? `agreed with ${dissent.length} dissent` : 'agreed by all participants'} · written by ${plan.author === 'host' || !plan.author ? 'the host' : plan.author} · ${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+    `**${LABEL[kind]}** · v${plan.version} · ${verdict(plan.votes, cfg.participants.length)} · written by ${plan.author === 'host' || !plan.author ? 'the host' : plan.author} · ${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     '',
     '## Agenda',
     '',

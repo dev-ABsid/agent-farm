@@ -205,12 +205,18 @@ export async function main() {
       console.log(`[run ${run.id}] phase ${prev ?? 'init'} → ${next}${run.diagnosis ? ' · ' + run.diagnosis : ''}`);
     },
   });
+  const meteredRuns = new Set<string>();   // each run's tokens are metered exactly once
   runner.onUpdate((run, u) => {
     if (run.id.startsWith('mtg-') && run.spec.room !== 'lab') return;   // meeting chat turns live in the meeting room; testers show in the Testing Lab
     const now = Date.now();
     const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
     if (next) publish(store.commitAgent(next));
-    if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running') addMetered(run.spec.accountId, run.tokens.in + run.tokens.out);
+    // Meeting runs (testers included) are metered once, by the turn runner's onFinished.
+    if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running' && !run.id.startsWith('mtg-') && !meteredRuns.has(run.id)) {
+      meteredRuns.add(run.id);
+      if (meteredRuns.size > 2000) meteredRuns.delete(meteredRuns.values().next().value as string);
+      addMetered(run.spec.accountId, run.tokens.in + run.tokens.out);
+    }
   });
 
   // ───── meetings ─────
