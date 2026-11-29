@@ -94,7 +94,7 @@ describe('worktree', () => {
     assert.equal(fs.existsSync(outside), true);
   });
 
-  it('copies non-git project skipping .env*, *.pem, *.key and symlinks node_modules', async () => {
+  it('copies non-git project skipping secrets and dependencies', async () => {
     const proj = makeRepoDir('wt-nongit-');
     fs.writeFileSync(path.join(proj, 'index.ts'), 'export const x = 1;\n');
     fs.writeFileSync(path.join(proj, '.env.local'), 'SECRET=x\n');
@@ -109,6 +109,23 @@ describe('worktree', () => {
     assert.equal(fs.existsSync(path.join(dest, '.env.local')), false);
     assert.equal(fs.existsSync(path.join(dest, 'cert.pem')), false);
     assert.equal(fs.existsSync(path.join(dest, 'priv.key')), false);
-    assert.equal(fs.lstatSync(path.join(dest, 'node_modules')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(dest, 'node_modules')), false);
+    await removeWorktree(proj, dest);
+  });
+});
+
+describe('non-git copy limits', () => {
+  it('skips large video and meeting data and refuses a project over 2 GiB', async () => {
+    const proj = makeRepoDir('wt-limits-');
+    const dest = scratchDirFor('mtg-limits');
+    fs.mkdirSync(path.join(proj, '.farm/meetings/old'), { recursive: true });
+    fs.writeFileSync(path.join(proj, '.farm/meetings/old/x'), 'old');
+    const video = fs.openSync(path.join(proj, 'large.mp4'), 'w'); fs.ftruncateSync(video, 51 * 1024 ** 2); fs.closeSync(video);
+    await prepareWorktree(proj, dest);
+    assert.equal(fs.existsSync(path.join(dest, 'large.mp4')), false);
+    assert.equal(fs.existsSync(path.join(dest, '.farm/meetings')), false);
+    const big = fs.openSync(path.join(proj, 'big.bin'), 'w'); fs.ftruncateSync(big, 2 * 1024 ** 3 + 1); fs.closeSync(big);
+    await assert.rejects(() => prepareWorktree(proj, dest), /2 GB/);
+    await removeWorktree(proj, dest);
   });
 });

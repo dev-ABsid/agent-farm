@@ -66,6 +66,16 @@ for (const a of state.accounts) {
   console.log(`  ${(a.label || a.id).padEnd(13)} ${a.enabled === false ? 'OFF' : 'on '} ${windows}  ${q.state || ''}${reset}${a.note ? ' · ' + a.note : ''}`);
 }
 
+// Same pick as the ★ best badge on the board (shared code in ~/agent-farm/ui/use-score.js).
+try {
+  const { homedir } = await import('node:os');
+  const { pathToFileURL } = await import('node:url');
+  await import(pathToFileURL(`${process.env.FARM_REPO || `${homedir()}/agent-farm`}/ui/use-score.js`).href);
+  const U = globalThis.AgentFarmUseScore, now = Date.now();
+  const b = U.best(state.accounts.map((x) => U.fromState(x, now)), now);
+  if (b) console.log(`  ★ Best backup to use now: ${b.acc.label} · ${Math.round(b.wk)}% of ${b.lg.label} left, ${b.lg.noReset ? 'no reset' : `resets in ${until(new Date(b.lg.resetAt).toISOString())}`} (~${Math.round(b.perDay)}%/day to spend)${b.five ? ` · 5h ${Math.round(b.hr)}% left` : ''}`);
+} catch { /* board-only feature; status still works without it */ }
+
 const active = runs.filter((r) => r.status === 'running');
 if (active.length) {
   console.log('\nRUNNING (farm run)');

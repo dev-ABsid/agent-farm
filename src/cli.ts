@@ -9,8 +9,9 @@
 //
 //   farm meeting start <config.json>             create + start (prints the id)
 //   farm meeting watch <id> [--after N] [--timeout S]   block until the next digest (checkpoint/hold/limit/test/final)
+//   farm meeting fact <id> "text" [--cmd "command"] [--files a,b]
 //   farm meeting say <id> "text" [--to seat] [--interrupt] [--as user]
-//   farm meeting hold <id> [reason] · resume <id> · continue <id> [--limit N] · wrap <id> · propose <id> <plan.md> · end <id>
+//   farm meeting hold <id> [reason] (any running phase; resume returns there) · resume <id> · continue <id> [--limit N] · wrap <id> · propose <id> <plan.md> · end <id>
 //   farm meeting show <id> [--last N] · farm meeting list
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -58,10 +59,13 @@ const short = (t: string, n = 400) => (t.length > n ? t.slice(0, n) + '…' : t)
 function printDigest(id: string, d: any, meeting: any) {
   if (!d) { console.log(`no new digest yet · meeting ${id} is ${meeting?.state} (${meeting?.counted}/${meeting?.limit}, round ${meeting?.round})`); return; }
   console.log(`DIGEST #${d.seq} · ${d.reason.toUpperCase()} · state=${d.state} · round ${d.round} · ${d.counted}/${d.limit} messages${d.testsPending?.length ? ` · tests pending: ${d.testsPending.join('; ')}` : ''}`);
+  if (d.devilsAdvocate) console.log(`Devil's advocate: ${d.devilsAdvocate}`);
   if (d.reason === 'draft' && d.draft) {
     const r = d.draft;
     console.log(`\n=== DRAFT NEEDED · ${r.outcome} v${r.version} · due ${new Date(r.deadline).toLocaleTimeString()} (then the fallback drafter writes it) ===`);
     console.log('Write the meeting\'s outcome document in markdown: Outcome · Why (evidence, test #refs) · Alternatives rejected · Risks/open questions' + (r.outcome === 'fix' ? ' · The change and how it was verified' : '') + '.');
+    console.log('Every measured number must cite an F<n>.');
+    console.log('— facts —'); for (const f of (r.facts || [])) console.log(`${f.id}: ${f.result}`);
     if (r.objections.length) { console.log('\n— objections to address —'); for (const o of r.objections) console.log(`[${o.seat}] ${o.note}`); }
     if (r.previous) console.log(`\n— previous version (v${r.version - 1}) —\n${r.previous}`);
     console.log('\n— final positions —'); for (const f of r.finals) console.log(`[${f.seat}] ${f.text}\n`);
@@ -140,6 +144,10 @@ async function run() {
         printDigest(id, r.digest, r.meeting);
         return;
       }
+      case 'fact': {
+        const text = pos.slice(1).join(' '); if (!text) { console.error('fact needs text'); process.exit(1); }
+        console.log(await command({ type: 'fact', text, ...(typeof f.cmd === 'string' ? { command: f.cmd } : {}), ...(typeof f.files === 'string' ? { files: f.files.split(',') } : {}) })); return;
+      }
       case 'say': {
         const text = pos.slice(1).join(' ');
         if (!text) { console.error('say needs text'); process.exit(1); }
@@ -161,7 +169,7 @@ async function run() {
       case 'show': {
         const { meeting: m } = await api('GET', `/meetings/${id}`);
         const n = Number(f.last ?? 30);
-        console.log(`${m.config.title} · ${m.state}${m.holdReason ? ' (' + m.holdReason + ')' : ''} · round ${m.round} · ${m.counted}/${m.limit}`);
+        console.log(`${m.config.title} · ${m.state}${m.heldFrom ? ' [held during ' + m.heldFrom + ']' : ''}${m.holdReason ? ' (' + m.holdReason + ')' : ''} · round ${m.round} · ${m.counted}/${m.limit}`);
         for (const s of m.seats) console.log(`  ${s.id.padEnd(14)} ${s.state}${s.detail ? ' · ' + s.detail : ''}`);
         if (m.plan) {
           console.log(`  plan v${m.plan.version} (${m.plan.finalized ? 'FINALIZED' : 'signoff'}):`);
@@ -173,6 +181,7 @@ async function run() {
       case 'list': { const { meetings } = await api('GET', '/meetings'); for (const m of meetings) console.log(`${m.config.id}  ${m.state.padEnd(9)} ${m.counted}/${m.limit}  ${m.config.title}`); return; }
     }
   }
-  console.log('usage: farm start | hooks … | run … | runs | cancel <id> | meeting start|watch|say|hold|resume|continue|wrap|propose|end|show|list');
+  if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
+  console.log('usage: farm start | hooks … | run … | runs | cancel <id> | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
 }
 run();

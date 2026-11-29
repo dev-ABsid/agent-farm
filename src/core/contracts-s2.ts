@@ -7,7 +7,7 @@ export type RunProvider = 'claude' | 'agy' | 'agy2' | 'cursor' | 'mirai' | 'gpt'
 
 export type RunPhase = 'starting' | 'working' | 'waiting' | 'stalled' | 'spinning';
 
-export type RunMode = 'text' | 'read' | 'tools';
+export type RunMode = 'text' | 'read' | 'research' | 'tools';
 export type RunEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Filesystem/resource confinement for a run. Everything outside `writable` (and the provider's config dirs) is read-only. */
@@ -127,7 +127,7 @@ export type CreateRunner = (opts: {
 
 // ═════════ Module S2-B · meeting engine (builder: AGY2) ═════════
 
-export interface Seat { id: string; name: string; provider: RunProvider; model: string; accountId: string; role?: string }
+export interface Seat { id: string; name: string; provider: RunProvider; model: string; accountId: string; role?: string; effort?: RunEffort }
 
 export type MeetingOutcome = 'solution' | 'fix' | 'plan' | 'decision';
 
@@ -136,7 +136,10 @@ export interface MeetingConfig {
   title: string;
   agenda: string;                    // problem, success criteria, questions (≤ 4 KB)
   evidence: string;                  // optional host notes/snippets (≤ 12 KB); participants read the repo themselves
-  evidenceFiles?: string[];          // paths (relative to cwd) participants should start from — pointers, not pasted content
+  evidenceFiles?: string[];
+  devilsAdvocate?: boolean;
+  museFiles?: string;
+  research?: { dir: string };        // participants may search/fetch the web and write (e.g. git clone) only inside dir          // paths (relative to cwd) participants should start from — pointers, not pasted content
   outcome?: MeetingOutcome;          // what the final document is (default 'plan')
   fallbackDrafter?: Seat;            // drafts the document when the boss doesn't answer a draft request in time
   draftTimeoutMs?: number;           // default 600 000
@@ -154,6 +157,9 @@ export interface MeetingConfig {
 // drafting = waiting for the boss (or the fallback drafter) to write/revise the outcome document.
 export type MeetingState = 'setup' | 'blind' | 'open' | 'on_hold' | 'limit' | 'wrapping' | 'wrapped' | 'drafting' | 'signoff' | 'finalized' | 'ended';
 
+/** The phase a manual hold paused; resume returns to it. 'blind' resumes as open. */
+export type HeldPhase = 'blind' | 'wrapping' | 'drafting' | 'signoff';
+
 export interface MeetingMessage {
   seq: number;                       // monotonic per meeting
   from: string;                      // seat id | 'host' | 'user' | 'system'
@@ -169,9 +175,12 @@ export interface MeetingMessage {
 export type SeatState = 'idle' | 'queued' | 'thinking' | 'reading' | 'typing' | 'running-tests' | 'done' | 'timeout' | 'error';
 export interface SeatStatus { id: string; state: SeatState; detail?: string; since: number; draft?: string /* partial text while typing */ }
 
+export interface MeetingFact { id: string; text: string; command?: string; result: string; files?: string[]; author: string; timestamp: number }
+
 export interface Digest {
+  devilsAdvocate?: string;
   seq: number;                       // digest sequence (monotonic per meeting, persisted)
-  reason: 'checkpoint' | 'hold' | 'limit' | 'test' | 'final' | 'error' | 'signoff' | 'draft';   // signoff = all votes in; draft = the boss must write/revise the document
+  reason: 'checkpoint' | 'hold' | 'limit' | 'test' | 'final' | 'error' | 'signoff' | 'draft' | 'host';   // host = a participant asked the host for something with [[host: ...]]   // signoff = all votes in; draft = the boss must write/revise the document
   draft?: DraftRequest;              // present when reason === 'draft'
   state: MeetingState; round: number; counted: number; limit: number;
   summary: string;                   // rolling summary (≤ 800 tokens)
@@ -181,6 +190,7 @@ export interface Digest {
 
 /** Everything the drafter needs; the boss answers with a `propose` command. */
 export interface DraftRequest {
+  facts?: MeetingFact[];
   version: number;                   // version the draft will become
   outcome: MeetingOutcome;
   finals: { seat: string; text: string }[];          // each participant's final position
@@ -191,8 +201,10 @@ export interface DraftRequest {
 }
 
 export interface MeetingSnapshot {
+  facts?: MeetingFact[];
+  devilsAdvocate?: string;
   config: Omit<MeetingConfig, 'evidence'> & { evidenceChars: number };
-  state: MeetingState; holdReason?: string;
+  state: MeetingState; holdReason?: string; heldFrom?: HeldPhase;
   round: number; counted: number; limit: number; inFlight: number;
   seats: SeatStatus[];
   messages: MeetingMessage[];        // full transcript (UI)
@@ -202,10 +214,11 @@ export interface MeetingSnapshot {
   plan?: { version: number; text: string; votes: { seat: string; vote: 'agree' | 'object' | 'none'; note: string }[]; finalized: boolean;   // none = the vote turn failed (not an objection)
     author?: 'host' | string;        // 'host' or the fallback drafter seat id
     dissent?: { seat: string; note: string }[] };   // standing objections when finalized without unanimity
-  draft?: DraftRequest;              // set while state === 'drafting'
+  draft?: DraftRequest;              // set while state === 'drafting' (or on_hold with heldFrom 'drafting')
 }
 
 export type MeetingCommand =
+  | { type: 'fact'; text: string; command?: string; files?: string[] }
   | { type: 'start' }
   | { type: 'say'; text: string; from?: 'host' | 'user'; to?: string; mode?: 'queue' | 'interrupt' }
   | { type: 'hold'; reason?: string }
@@ -218,7 +231,7 @@ export type MeetingCommand =
 export type MeetingEvent =
   | { type: 'message'; meetingId: string; message: MeetingMessage }
   | { type: 'seat'; meetingId: string; seat: SeatStatus }
-  | { type: 'state'; meetingId: string; state: MeetingState; round: number; counted: number; limit: number; holdReason?: string }
+  | { type: 'state'; meetingId: string; state: MeetingState; round: number; counted: number; limit: number; holdReason?: string; heldFrom?: HeldPhase }
   | { type: 'digest'; meetingId: string; digest: Digest };
 
 /** How the engine runs one turn — implemented by the boss on top of the Runner. */

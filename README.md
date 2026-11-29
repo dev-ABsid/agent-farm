@@ -48,7 +48,7 @@ farm start                 # runs the daemon on http://localhost:4800
 farm hooks install         # adds Agent Farm's HTTP hooks to each Claude Code profile
 ```
 
-Open `http://localhost:4800/?live`. Without `?live` the page shows demo data.
+Open `http://localhost:4800/`. It is live on port 4800; add `?demo` to see demo data.
 
 To run it in the background:
 
@@ -69,6 +69,7 @@ farm cancel <runId>
 
 farm meeting start meeting.json                # {title, agenda, participants, testers, evidenceFiles, rounds}
 farm meeting watch <id> [--after N]            # blocks until the next digest
+farm meeting fact <id> "text" [--cmd "cmd"] [--files a,b]
 farm meeting say|hold|resume|continue|wrap|propose|end <id> …
 farm meeting show <id> · farm meeting list
 ```

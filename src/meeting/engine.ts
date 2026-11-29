@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type {
   CreateMeetingEngine,
   Digest,
@@ -13,11 +15,10 @@ import type {
   SeatState,
   SandboxSpec,
   SeatStatus,
-  StreamUpdate,
-} from '../core/contracts-s2.ts';
+  StreamUpdate, RunMode } from '../core/contracts-s2.ts';
 import { openMeetingDb } from './db.ts';
 import { SAFETY_WORD_LIMIT, softTrim } from './prompts.ts';
-import type { CommandResult, MeetingRow } from './db.ts';
+import type { CommandResult, HeldInfo, MeetingRow } from './db.ts';
 
 const AGENDA_MAX_BYTES = 4 * 1024;
 const EVIDENCE_MAX_BYTES = 12 * 1024;
@@ -158,6 +159,15 @@ function leadingMention(text: string, participants: Seat[]): string | undefined 
   return hit && text.slice(0, hit.offset).trim() === '' ? hit.seatId : undefined;
 }
 
+/** Requests addressed to the host (the boss running the meeting): [[host: ...]]. */
+function extractHostRequests(text: string): string[] {
+  const out: string[] = [];
+  const re = /\[\[host:([\s\S]*?)\]\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) if (m[1].trim()) out.push(m[1].trim());
+  return out;
+}
+
 function extractTestRequests(text: string): string[] {
   const out: string[] = [];
   const re = /\[\[test:([\s\S]*?)\]\]/gi;
@@ -291,10 +301,42 @@ function buildInitialSeats(cfg: MeetingConfig, ts: number): SeatStatus[] {
   return seats;
 }
 
+function factsFromMessages(messages: MeetingMessage[]) {
+  return messages.filter(m => m.kind === 'test.result' || (m.from === 'host' && m.meta?.fact === true)).map((m, i) => ({
+    id: `F${i + 1}`, text: m.kind === 'test.result' ? `Tester result #${m.seq}` : m.text,
+    ...(typeof m.meta?.command === 'string' ? { command: m.meta.command } : m.kind === 'test.result' && /^COMMAND:\s*(.+)$/im.test(m.text) ? { command: m.text.match(/^COMMAND:\s*(.+)$/im)![1] } : {}),
+    result: m.kind === 'test.result' ? m.text : (typeof m.meta?.result === 'string' ? m.meta.result : m.text),
+    ...(Array.isArray(m.meta?.files) ? { files: m.meta.files as string[] } : {}), author: m.from, timestamp: m.ts,
+  }));
+}
+function advocate(row: MeetingRow): string | undefined {
+  if (!row.config.devilsAdvocate) return undefined;
+  const nonMuse = row.config.participants.filter(p => p.provider !== 'muse');
+  const seats = nonMuse.length ? nonMuse : row.config.participants;
+  const interval = Math.max(1, Math.min(Math.floor(row.config.checkpointEvery / 2), row.limit));
+  return seats[(Math.floor(row.counted / interval) + row.round - 1) % seats.length]?.id;
+}
+function factContext(messages: MeetingMessage[]): string {
+  return `\nFacts ledger (cite F<n>):\n${factsFromMessages(messages).slice(-30).map(f => `${f.id}: ${f.result.slice(0, 400)}`).join('\n') || '(none)'}`;
+}
+function participantAddendum(row: MeetingRow, seat: Seat, messages: MeetingMessage[]): string {
+  return factContext(messages) + (advocate(row) === seat.id ? "\nYou are the devil's advocate: challenge the strongest consensus with evidence, identify what would make it wrong, and propose a falsifying test. Do not mark [ready] while holding this role." : '');
+}
+function mirrorFacts(row: MeetingRow, messages: MeetingMessage[]): void {
+  try {
+    const dir = join(row.config.cwd, '.farm', 'meetings', row.id.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    mkdirSync(dir, { recursive: true });
+    const lines = factsFromMessages(messages).map(f => `## ${f.id} — ${f.author} — ${new Date(f.timestamp).toISOString()}\n\n${f.text}\n\n${f.command ? `Command: ${f.command}\n\n` : ''}Result: ${f.result}\n${f.files?.length ? `\nFiles: ${f.files.join(', ')}\n` : ''}`);
+    writeFileSync(join(dir, 'facts.md'), '# Facts\n\n' + lines.join('\n'));
+  } catch (err) { console.warn(`[meeting ${row.id}] could not mirror facts: ${String(err)}`); }
+}
+
 function snapshotFromRow(row: MeetingRow, messages: MeetingMessage[], inFlight: number): MeetingSnapshot {
   const { evidence, ...restConfig } = row.config;
   const snap: MeetingSnapshot = {
     config: { ...restConfig, evidenceChars: evidence.length },
+    facts: factsFromMessages(messages),
+    devilsAdvocate: advocate(row),
     state: row.state,
     round: row.round,
     counted: row.counted,
@@ -306,9 +348,10 @@ function snapshotFromRow(row: MeetingRow, messages: MeetingMessage[], inFlight: 
     lastDigestSeq: row.lastDigestSeq,
   };
   if (row.holdReason !== undefined) snap.holdReason = row.holdReason;
+  if (row.state === 'on_hold' && row.held) snap.heldFrom = row.held.from;
   const plan = extractPlanState(messages, row.state);
   if (plan) snap.plan = plan;
-  if (row.state === 'drafting' && row.draft) snap.draft = row.draft;
+  if ((row.state === 'drafting' || row.held?.from === 'drafting') && row.draft) snap.draft = row.draft;
   return snap;
 }
 
@@ -330,13 +373,16 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
   const wrapFinalsDone = new Set<string>();
   const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const participantRunOpts = (meetingId: string, cwd: string) => ({
-    mode: 'read' as const,
-    role: 'participant' as const,
-    meetingId,
-    cwd,
-    sandbox: { writable: [] as string[] },
-  });
+  const participantRunOpts = (meetingId: string, cwd: string) => {
+    const research = db.getMeeting(meetingId)?.config.research;
+    return {
+      mode: (research ? 'research' : 'read') as RunMode,
+      role: 'participant' as const,
+      meetingId,
+      cwd,
+      sandbox: { writable: research ? [research.dir] : ([] as string[]) },
+    };
+  };
 
   let nextTurnId = 1;
   let closed = false;
@@ -496,6 +542,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       limit: row.limit,
     };
     if (row.holdReason !== undefined) ev.holdReason = row.holdReason;
+    if (row.state === 'on_hold' && row.held) ev.heldFrom = row.held.from;
     return ev;
   }
 
@@ -527,6 +574,15 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     events.push({ type: 'message', meetingId: row.id, message: saved });
 
     if (saved.kind === 'message' && row.config.participants.some((p) => p.id === saved.from)) {
+      const hostAsks = extractHostRequests(fullText ?? saved.text);
+      for (const ask of hostAsks) {
+        const note = db.appendMessage(row.id, {
+          from: saved.from, kind: 'note', text: `request to host: ${ask}`, ts: msg.ts, round: row.round, counted: false,
+          meta: { hostRequest: ask, requestSeq: saved.seq },
+        });
+        events.push({ type: 'message', meetingId: row.id, message: note });
+      }
+      if (hostAsks.length) insertAndRecordDigest(row, 'host', events, msg.ts);
       const requests = extractTestRequests(fullText ?? saved.text);
       for (const reqText of requests) {
         if (!reqText) {
@@ -621,6 +677,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       row.id,
       {
         reason,
+        devilsAdvocate: advocate(row),
         ...(draft ? { draft } : {}),
         state: row.state,
         round: row.round,
@@ -785,6 +842,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
   ): void {
     const messages = db.getMessages(row.id);
     const request: DraftRequest = {
+      facts: factsFromMessages(messages),
       version: getLatestPlanVersion(messages) + 1,
       outcome: row.config.outcome ?? 'plan',
       finals: collectFinals(row, messages),
@@ -1301,6 +1359,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           meta,
         });
         events.push({ type: 'message', meetingId: row.id, message: testMsg });
+        mirrorFacts(row, db.getMessages(row.id));
 
         const post = applyPostCommitRules(row, events, {
           extraDigestReason: wasOnHold ? 'test' : undefined,
@@ -1358,7 +1417,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           round: row.round,
           counted: row.counted,
           limit: row.limit,
-        });
+        }) + participantAddendum(row, seat, messages);
 
         row.rrIndex = nextRrIndex;
         row.pendingHost = row.pendingHost.filter((p) => !mine.includes(p));
@@ -1514,7 +1573,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         const turnTrim = softTrim(reply.text, SAFETY_WORD_LIMIT);
         const meta: Record<string, unknown> = {};
         if (turnTrim.trimmed) Object.assign(meta, { trimmed: true, fullText: reply.text });
-        if (reply.ready) meta.ready = true;
+        if (reply.ready && advocate(row) !== turn.seat.id) meta.ready = true;
         appendMessageAndCollect(
           row,
           {
@@ -1594,7 +1653,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             cancel: () => {},
           };
           registerActiveTurn(turn);
-          specs.push({ turn, prompt: deps.prompts.blind(fresh.config, seat) });
+          specs.push({ turn, prompt: deps.prompts.blind(fresh.config, seat) + participantAddendum(fresh, seat, db.getMessages(fresh.id)) });
         }
         fresh.updatedAt = now();
         syncSeatsToRow(fresh);
@@ -1742,7 +1801,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           const blindTrim = softTrim(body.text, SAFETY_WORD_LIMIT);
           const meta: Record<string, unknown> = {};
           if (blindTrim.trimmed) Object.assign(meta, { trimmed: true, fullText: body.text });
-          if (body.ready) meta.ready = true;
+          if (body.ready && advocate({ ...row, counted: 0 }) !== seat.id) meta.ready = true;
           const saved = appendMessageAndCollect(
             row,
             {
@@ -1842,7 +1901,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           registerActiveTurn(turn);
           specs.push({
             turn,
-            prompt: deps.prompts.final(fresh.config, seat, { summary: fresh.summary, recent }),
+            prompt: deps.prompts.final(fresh.config, seat, { summary: fresh.summary, recent }) + participantAddendum(fresh, seat, db.getMessages(fresh.id)),
           });
         }
         fresh.updatedAt = now();
@@ -2031,7 +2090,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
               version,
               summary: fresh.summary,
               recent,
-            }),
+            }) + factContext(db.getMessages(fresh.id)),
           });
         }
         fresh.updatedAt = now();
@@ -2307,6 +2366,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
 
   /** Shared by the host `propose` command and the fallback drafter. */
   function applyProposal(row: MeetingRow, text: string, author: string, ts: number, events: MeetingEvent[]): number {
+    row.held = undefined;
     cancelMeetingTurns(row.id, ['open', 'wrap', 'signoff', 'draft']);
     wrapBatches.delete(row.id);
     wrapFinalsDone.delete(row.id);
@@ -2390,6 +2450,42 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     for (const resume of resumes) resume();
   }
 
+  /** Stops the phase's agent turns for a manual hold; replies already in are kept, the rest are cancelled. */
+  function pausePhase(row: MeetingRow, from: HeldInfo['from'], events: MeetingEvent[], ts: number): void {
+    if (from === 'blind') {
+      cancelMeetingTurns(row.id, ['blind']);
+      const batch = blindBatches.get(row.id);
+      blindBatches.delete(row.id);
+      for (const [seatId, res] of batch?.results ?? []) {
+        if (!res.ok || !res.text) continue;
+        const note = db.appendMessage(row.id, {
+          from: seatId, kind: 'note', text: res.text, ts, round: row.round, counted: false, meta: { late: true, held: 'blind' },
+        });
+        events.push({ type: 'message', meetingId: row.id, message: note });
+      }
+    } else if (from === 'wrapping') {
+      cancelMeetingTurns(row.id, ['wrap']);
+      const batch = wrapBatches.get(row.id);
+      wrapBatches.delete(row.id);
+      const existing = db.getMessages(row.id);
+      for (const [seatId, res] of batch?.results ?? []) {
+        if (!res.ok || existing.some((m) => m.kind === 'final' && m.from === seatId)) continue;
+        const msg = db.appendMessage(row.id, {
+          from: seatId, kind: 'final', text: res.text, ts, round: row.round, counted: false,
+        });
+        events.push({ type: 'message', meetingId: row.id, message: msg });
+      }
+      // A summary started by beginWrap must not launch the wrap round while held.
+      const inFlightSum = activeSummaries.get(row.id);
+      if (inFlightSum) inFlightSum.pendingWrap = false;
+    } else if (from === 'signoff') {
+      cancelMeetingTurns(row.id, ['signoff']);
+    } else {
+      cancelMeetingTurns(row.id, ['draft']);
+      clearDraftTimer(row.id);
+    }
+  }
+
   function cancelEverythingForMeeting(meetingId: string): void {
     cancelMeetingTurns(meetingId, ['blind', 'open', 'wrap', 'signoff', 'draft']);
     blindBatches.delete(meetingId);
@@ -2463,6 +2559,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         db.withTx(() => {
           db.insertMeeting(row);
         });
+        mirrorFacts(row, []);
         liveSeats.set(row.id, seats.map((s) => ({ ...s })));
         return snapshotFromRow(row, [], 0);
       });
@@ -2471,7 +2568,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
     command(meetingId: string, clientId: string, cmd: MeetingCommand): CommandResult {
       let result: CommandResult = { ok: false, state: 'ended', error: 'unknown error' };
       const events: MeetingEvent[] = [];
-      let postAction: 'none' | 'startBlind' | 'dispatchOpen' | 'startWrap' | 'startSignoff' | 'tryTests' = 'none';
+      let postAction: 'none' | 'startBlind' | 'dispatchOpen' | 'startWrap' | 'startSignoff' | 'resumeWrap' | 'resumeSignoff' | 'tryTests' = 'none';
       let signoffSpec: { version: number; text: string } | undefined;
       let summaryToStart: SummaryLaunchSpec | undefined;
 
@@ -2497,6 +2594,16 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
           });
 
           switch (cmd.type) {
+            case 'fact': {
+              if (isTerminal(row.state) || typeof cmd.text !== 'string' || !cmd.text.trim()) { result = illegal('fact requires text and a non-terminal meeting'); break; }
+              const msg = db.appendMessage(row.id, { from: 'host', kind: 'note', text: cmd.text.trim(), ts, round: row.round, counted: false, meta: { fact: true, ...(cmd.command ? { command: String(cmd.command) } : {}), ...(Array.isArray(cmd.files) ? { files: cmd.files.map(String) } : {}) } });
+              const facts = factsFromMessages(db.getMessages(row.id));
+              if (row.draft) { row.draft.facts = facts; db.updateMeeting(row); }
+              mirrorFacts(row, db.getMessages(row.id));
+              events.push({ type: 'message', meetingId: row.id, message: msg });
+              result = { ok: true, state: row.state };
+              break;
+            }
             case 'start': {
               if (row.state !== 'setup') {
                 result = illegal();
@@ -2513,9 +2620,26 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
             }
 
             case 'hold': {
-              if (row.state !== 'open') {
+              const from = row.state;
+              if (from === 'wrapping' || from === 'drafting' || from === 'signoff') {
+                pausePhase(row, from, events, ts);
+                row.state = 'on_hold';
+                row.holdReason = cmd.reason;
+                row.held = { from, at: ts };
+                events.push(makeStateEvent(row));
+                row.updatedAt = ts;
+                syncSeatsToRow(row);
+                db.updateMeeting(row);
+                result = { ok: true, state: row.state };
+                break;
+              }
+              if (from !== 'open' && from !== 'blind') {
                 result = illegal();
                 break;
+              }
+              if (from === 'blind') {
+                pausePhase(row, from, events, ts);
+                row.held = { from, at: ts };
               }
               row.state = 'on_hold';
               row.holdReason = cmd.reason;
@@ -2540,6 +2664,41 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
                 result = illegal();
                 break;
               }
+              const held = row.held;
+              row.held = undefined;
+              if (held && held.from !== 'blind') {
+                row.state = held.from;
+                row.holdReason = undefined;
+                row.updatedAt = ts;
+                events.push(makeStateEvent(row));
+                if (held.from === 'wrapping') {
+                  const messages = db.getMessages(row.id);
+                  const missing = row.config.participants.some(
+                    (p) => !messages.some((m) => m.kind === 'final' && m.from === p.id),
+                  );
+                  if (missing && !wrapFinalsDone.has(row.id)) {
+                    postAction = 'resumeWrap';
+                  } else {
+                    wrapFinalsDone.add(row.id);
+                    finishWrapIfReady(row, events, ts);
+                  }
+                } else if (held.from === 'signoff') {
+                  const messages = db.getMessages(row.id);
+                  const version = getLatestPlanVersion(messages);
+                  const plan = messages.find((m) => m.kind === 'plan' && m.meta?.version === version);
+                  if (plan) {
+                    postAction = 'resumeSignoff';
+                    signoffSpec = { version, text: plan.text };
+                  }
+                } else if (row.draft) {
+                  row.draft = { ...row.draft, deadline: row.draft.deadline + Math.max(0, ts - held.at) };
+                  armDraftTimer(row.id, row.draft.deadline);
+                }
+                syncSeatsToRow(row);
+                db.updateMeeting(row);
+                result = { ok: true, state: row.state };
+                break;
+              }
               row.state = 'open';
               row.holdReason = undefined;
               row.consecutiveFailures = 0;
@@ -2562,6 +2721,10 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
               // Back-compat: the budget now wraps on its own; `continue` still reopens a parked meeting.
               if (row.state !== 'limit' && !(row.state === 'on_hold' && row.counted >= row.limit)) {
                 result = illegal();
+                break;
+              }
+              if (row.held && row.held.from !== 'blind') {
+                result = illegal(`illegal: continue while held during ${row.held.from} (resume instead)`);
                 break;
               }
               const nextRound = row.round + 1;
@@ -2655,6 +2818,10 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
                 result = illegal();
                 break;
               }
+              if (row.held && row.held.from !== 'blind') {
+                result = illegal(`illegal: wrap while held during ${row.held.from} (resume instead)`);
+                break;
+              }
               const wrap = beginWrap(row, events);
               summaryToStart = wrap.summary;
               if (wrap.startWrap) postAction = 'startWrap';
@@ -2726,6 +2893,8 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
       else if (postAction === 'dispatchOpen') dispatchOpenTurn(meetingId);
       else if (postAction === 'startWrap') dispatchWrapRound(meetingId);
       else if (postAction === 'startSignoff' && signoffSpec) dispatchSignoffRound(meetingId, signoffSpec.version, signoffSpec.text);
+      else if (postAction === 'resumeWrap') dispatchWrapRound(meetingId, true);
+      else if (postAction === 'resumeSignoff' && signoffSpec) dispatchSignoffRound(meetingId, signoffSpec.version, signoffSpec.text, true);
       else if (postAction === 'tryTests') tryDispatchTests();
 
       return result;

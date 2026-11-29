@@ -1,5 +1,5 @@
 // Seat aliases for meetings and `farm run` (owned by the boss). Models verified on this machine 2026-11-28.
-import type { Seat, RunProvider } from '../core/contracts-s2.ts';
+import type { Seat, RunProvider, RunEffort } from '../core/contracts-s2.ts';
 
 type SeatBase = Omit<Seat, 'id' | 'role'>;
 
@@ -32,7 +32,7 @@ export const SEAT_ALIASES: Record<string, SeatBase> = {
 /** Testers must be able to run commands: Mirai (text-only gateway) can't. */
 export const TOOL_CAPABLE: ReadonlySet<RunProvider> = new Set<RunProvider>(['claude', 'agy', 'agy2', 'cursor', 'gpt']);
 
-export type SeatInput = string | { alias?: string; id?: string; name?: string; role?: string; provider?: RunProvider; model?: string; accountId?: string };
+export type SeatInput = string | { alias?: string; id?: string; name?: string; role?: string; provider?: RunProvider; model?: string; accountId?: string; effort?: RunEffort };
 
 /** Resolve "terra" or {alias:"terra", role:"simplicity"} or a fully specified seat. Ids are made unique. */
 export function resolveSeats(inputs: SeatInput[], taken = new Set<string>()): Seat[] {
@@ -48,7 +48,7 @@ export function resolveSeats(inputs: SeatInput[], taken = new Set<string>()): Se
     let id = baseId;
     for (let n = 2; taken.has(id); n++) id = `${baseId}-${n}`;
     taken.add(id);
-    return { id, name: o.name ?? base?.name ?? model, provider, model, accountId, ...(o.role ? { role: o.role } : {}) };
+    return { id, name: o.name ?? base?.name ?? model, provider, model, accountId, ...(o.role ? { role: o.role } : {}), ...(o.effort ? { effort: o.effort } : {}) };
   });
 }
 

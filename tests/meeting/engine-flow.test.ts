@@ -93,6 +93,31 @@ describe('meeting engine: self-running meetings that end in one document', () =>
     await engine.shutdown();
   });
 
+  it('a [[host: ...]] request records a note and wakes the host with a host digest', async () => {
+    const { engine, runner } = setup({ rounds: [6, 10] });
+    runner.queueReply('alice', { result: { ok: true, text: 'first take' } });
+    runner.queueReply('bob', { result: { ok: true, text: 'take' } });
+    runner.queueReply('alice', { result: { ok: true, text: 'please run it [[host: render shot B with 6 poses]]' } });
+    engine.command('m1', 's', { type: 'start' });
+    const d = await engine.waitDigest('m1', 0, 2000);
+    assert.equal(d?.reason, 'host');
+    const note = engine.get('m1')?.messages.find((m) => m.kind === 'note' && m.meta?.hostRequest);
+    assert.equal(note?.meta?.hostRequest, 'render shot B with 6 poses');
+    assert.equal(note?.from, 'alice');
+    await engine.shutdown();
+  });
+
+  it('research meetings run participants in research mode, writable only in the research dir', async () => {
+    const { engine, runner } = setup({ rounds: [2, 4], research: { dir: '/tmp/research' } });
+    engine.command('m1', 's', { type: 'start' });
+    await waitFor(() => runner.calls.some((c) => c.role === 'participant'));
+    for (const c of runner.calls.filter((c) => c.role === 'participant')) {
+      assert.equal(c.mode, 'research');
+      assert.deepEqual(c.sandbox, { writable: ['/tmp/research'] });
+    }
+    await engine.shutdown();
+  });
+
   it('tests never count: N chat messages reach the limit regardless of tests, and the draft waits for them', async () => {
     const { runner, engine } = setup({ testers: [t1, t2], rounds: [6, 10] });
     runner.queueReply('alice', { result: { ok: true, text: 'a [[test: one]]' } });
@@ -120,6 +145,8 @@ describe('meeting engine: self-running meetings that end in one document', () =>
 
     const done = engine.get('m1')!;
     assert.equal(done.counted, 6);
+    assert.deepEqual(done.facts?.map(f => [f.id, f.author, f.command]), [['F1', 't1', 'one'], ['F2', 't2', 'two']]);
+    assert.equal(done.draft?.facts?.length, 2);
     assert.ok(done.messages.filter((m) => m.kind === 'test.result').every((m) => m.counted === false));
     assert.deepEqual(
       done.draft?.tests.map((t) => [t.request, t.tester, /PASS|FAIL/.exec(t.result)?.[0]]),
@@ -490,4 +517,201 @@ describe('meeting engine: self-running meetings that end in one document', () =>
     assert.equal(next?.counted, 5);
     await engine.shutdown();
   });
+});
+
+describe('meeting engine: hold in every phase', () => {
+  const finalCalls = (runner: ReturnType<typeof createFakeRunner>, seat: string) =>
+    runner.calls.filter((c) => c.seat.id === seat && c.prompt.startsWith('final:')).length;
+
+  it('hold in blind cancels the round and resumes as open', async () => {
+    const { runner, engine } = setup({ rounds: [10, 10] });
+    runner.queueReply('alice', { result: { ok: true, text: 'blind a' } });
+    const dB = runner.queueDeferred('bob');
+    engine.command('m1', 's', { type: 'start' });
+    await dB.waitStarted;
+    await waitFor(() => engine.get('m1')?.seats.find((s) => s.id === 'alice')?.state === 'done');
+
+    assert.deepEqual(engine.command('m1', 'h', { type: 'hold' }), { ok: true, state: 'on_hold' });
+    assert.equal(engine.get('m1')?.heldFrom, 'blind');
+    assert.equal(dB.call.cancelled, true);
+    assert.ok(engine.get('m1')!.messages.some((m) => m.from === 'alice' && m.kind === 'note' && m.text === 'blind a'));
+
+    assert.deepEqual(engine.command('m1', 'r', { type: 'resume' }), { ok: true, state: 'open' });
+    assert.equal(engine.get('m1')?.heldFrom, undefined);
+    engine.command('m1', 'e', { type: 'end' });
+    await engine.shutdown();
+  });
+
+  it('hold in wrapping keeps finals already in; resume asks only the missing seats', async () => {
+    const { runner, engine } = setup();
+    const states: Array<string | undefined> = [];
+    engine.on((ev: MeetingEvent) => {
+      if (ev.type === 'state' && ev.state === 'on_hold') states.push(ev.heldFrom);
+    });
+    runner.queueReply('alice', { result: { ok: true, text: 'blind a' } });
+    runner.queueReply('bob', { result: { ok: true, text: 'blind b' } });
+    runner.queueReply('alice', { result: { ok: true, text: 'FINAL A' } });
+    const dB = runner.queueDeferred('bob');
+    engine.command('m1', 's', { type: 'start' });
+    await dB.waitStarted;
+    await waitFor(() => engine.get('m1')?.seats.find((s) => s.id === 'alice')?.state === 'done');
+
+    assert.deepEqual(engine.command('m1', 'h', { type: 'hold', reason: 'tests' }), { ok: true, state: 'on_hold' });
+    assert.deepEqual(states, ['wrapping']);
+    const held = engine.get('m1')!;
+    assert.equal(held.heldFrom, 'wrapping');
+    assert.equal(held.holdReason, 'tests');
+    assert.equal(dB.call.cancelled, true);
+    assert.deepEqual(held.messages.filter((m) => m.kind === 'final').map((m) => m.from), ['alice']);
+
+    assert.equal(engine.command('m1', 'w', { type: 'wrap' }).ok, false);
+    assert.equal(engine.command('m1', 'c', { type: 'continue' }).ok, false);
+    assert.equal(engine.get('m1')?.state, 'on_hold');
+
+    assert.deepEqual(engine.command('m1', 'r', { type: 'resume' }), { ok: true, state: 'wrapping' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    assert.equal(finalCalls(runner, 'alice'), 1);
+    assert.equal(finalCalls(runner, 'bob'), 2);
+    assert.deepEqual(engine.get('m1')?.draft?.finals.map((f) => f.seat), ['alice', 'bob']);
+    await engine.shutdown();
+  });
+
+  it('hold in signoff keeps votes already in; resume asks only the missing votes', async () => {
+    const { runner, engine } = setup();
+    engine.command('m1', 's', { type: 'start' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    runner.queueReply('alice', agree());
+    const dB = runner.queueDeferred('bob');
+    engine.command('m1', 'p', { type: 'propose', text: 'PLAN' });
+    await dB.waitStarted;
+    await waitFor(() => engine.get('m1')?.plan?.votes.length === 1);
+
+    assert.deepEqual(engine.command('m1', 'h', { type: 'hold' }), { ok: true, state: 'on_hold' });
+    assert.equal(engine.get('m1')?.heldFrom, 'signoff');
+    assert.equal(dB.call.cancelled, true);
+    assert.equal(engine.command('m1', 'w', { type: 'wrap' }).ok, false);
+    assert.equal(engine.command('m1', 'c', { type: 'continue' }).ok, false);
+    await delay(20);
+    assert.equal(engine.get('m1')?.plan?.votes.length, 1);
+
+    runner.queueReply('bob', agree());
+    assert.deepEqual(engine.command('m1', 'r', { type: 'resume' }), { ok: true, state: 'signoff' });
+    await waitFor(() => engine.get('m1')?.state === 'finalized');
+    const votes = runner.calls.filter((c) => c.prompt.startsWith('signoff:'));
+    assert.equal(votes.filter((c) => c.seat.id === 'alice').length, 1);
+    assert.equal(votes.filter((c) => c.seat.id === 'bob').length, 2);
+    await engine.shutdown();
+  });
+
+  it('hold in drafting freezes the deadline; resume pushes it back by the time held', async () => {
+    const { clock, runner, engine } = setup({ fallbackDrafter: carol, draftTimeoutMs: 40 });
+    engine.command('m1', 's', { type: 'start' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    const deadline = engine.get('m1')!.draft!.deadline;
+
+    assert.deepEqual(engine.command('m1', 'h', { type: 'hold' }), { ok: true, state: 'on_hold' });
+    assert.equal(engine.get('m1')?.heldFrom, 'drafting');
+    clock.advance(5_000);
+    await delay(80);
+    assert.equal(runner.calls.filter((c) => c.role === 'drafter').length, 0);
+    assert.equal(engine.get('m1')?.state, 'on_hold');
+
+    assert.deepEqual(engine.command('m1', 'r', { type: 'resume' }), { ok: true, state: 'drafting' });
+    assert.equal(engine.get('m1')?.draft?.deadline, deadline + 5_000);
+    assert.equal(runner.calls.filter((c) => c.role === 'drafter').length, 0);
+
+    runner.queueReply('carol', { result: { ok: true, text: 'DOC' } });
+    runner.queueReply('alice', agree());
+    runner.queueReply('bob', agree());
+    clock.advance(41);
+    await waitFor(() => engine.get('m1')?.state === 'finalized');
+    assert.equal(runner.calls.filter((c) => c.role === 'drafter').length, 1);
+    await engine.shutdown();
+  });
+
+  it('hold in drafting cancels a running fallback drafter without proposing its text', async () => {
+    const { clock, runner, engine } = setup({ fallbackDrafter: carol, draftTimeoutMs: 30 });
+    engine.command('m1', 's', { type: 'start' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    const dC = runner.queueDeferred('carol', undefined, { ok: true, text: 'LATE DOC' });
+    clock.advance(31);
+    await waitFor(() => runner.calls.some((c) => c.role === 'drafter'));
+    await dC.waitStarted;
+
+    engine.command('m1', 'h', { type: 'hold' });
+    assert.equal(dC.call.cancelled, true);
+    await waitFor(() => engine.get('m1')!.messages.some((m) => m.from === 'carol' && m.kind === 'note'));
+    assert.equal(engine.get('m1')?.state, 'on_hold');
+    assert.equal(engine.get('m1')?.plan, undefined);
+    await engine.shutdown();
+  });
+
+  it('a hold from a later phase survives a restart and resumes there', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'farm-held-'));
+    const dbPath = join(dir, 'm.sqlite');
+    try {
+      const clock = createFakeClock();
+      const e1 = createMeetingEngine({ dbPath, runner: createFakeRunner(), prompts: createFakePrompts(), now: clock.now });
+      e1.create(cfg({ fallbackDrafter: carol, draftTimeoutMs: 60_000 }));
+      e1.command('m1', 's', { type: 'start' });
+      await waitFor(() => e1.get('m1')?.state === 'drafting');
+      const deadline = e1.get('m1')!.draft!.deadline;
+      e1.command('m1', 'h', { type: 'hold' });
+      await e1.shutdown();
+
+      clock.advance(120_000);
+      const runner2 = createFakeRunner();
+      const e2 = createMeetingEngine({ dbPath, runner: runner2, prompts: createFakePrompts(), now: clock.now });
+      assert.equal(e2.get('m1')?.state, 'on_hold');
+      assert.equal(e2.get('m1')?.heldFrom, 'drafting');
+      await delay(20);
+      assert.equal(runner2.calls.length, 0);
+      assert.equal(e2.command('m1', 'w', { type: 'wrap' }).ok, false);
+
+      assert.deepEqual(e2.command('m1', 'r', { type: 'resume' }), { ok: true, state: 'drafting' });
+      assert.equal(e2.get('m1')?.draft?.deadline, deadline + 120_000);
+      assert.equal(e2.get('m1')?.heldFrom, undefined);
+      await e2.shutdown();
+
+      const e3 = createMeetingEngine({ dbPath, runner: createFakeRunner(), prompts: createFakePrompts(), now: clock.now });
+      assert.equal(e3.get('m1')?.state, 'drafting');
+      assert.equal(e3.get('m1')?.heldFrom, undefined);
+      await e3.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('propose while held from a later phase clears the hold and goes to signoff', async () => {
+    const { runner, engine } = setup();
+    engine.command('m1', 's', { type: 'start' });
+    await waitFor(() => engine.get('m1')?.state === 'drafting');
+    engine.command('m1', 'h', { type: 'hold' });
+    runner.queueReply('alice', agree());
+    runner.queueReply('bob', agree());
+    assert.deepEqual(engine.command('m1', 'p', { type: 'propose', text: 'PLAN' }), { ok: true, state: 'signoff' });
+    assert.equal(engine.get('m1')?.heldFrom, undefined);
+    await waitFor(() => engine.get('m1')?.state === 'finalized');
+    await engine.shutdown();
+  });
+});
+
+it('records host facts and rotates the advocate in prompts and digests', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'farm-facts-'));
+  const { engine, runner } = setup({ cwd: dir, rounds: [10, 20], checkpointEvery: 4, devilsAdvocate: true });
+  try {
+    assert.equal(engine.command('m1', 'fact1', { type: 'fact', text: 'Latency is 5 ms', command: 'bench', files: ['a.ts'] }).ok, true);
+    assert.equal(engine.get('m1')!.facts![0].id, 'F1');
+    assert.equal(engine.get('m1')!.facts![0].command, 'bench');
+    assert.match((await import('node:fs')).readFileSync(join(dir, '.farm/meetings/m1/facts.md'), 'utf8'), /F1.*host/);
+    assert.equal(engine.get('m1')!.devilsAdvocate, 'alice');
+    engine.command('m1', 'start', { type: 'start' });
+    await waitFor(() => engine.get('m1')!.counted >= 3);
+    assert.ok(runner.calls.some(c => c.prompt.includes("devil's advocate")));
+    assert.ok(runner.calls.some(c => c.prompt.includes('F1: Latency is 5 ms')));
+    const digest = await engine.waitDigest('m1', 0, 0);
+    assert.ok(digest?.devilsAdvocate);
+    engine.command('m1', 'end', { type: 'end' });
+    assert.equal(engine.command('m1', 'fact2', { type: 'fact', text: 'no' }).ok, false);
+  } finally { await engine.shutdown(); rmSync(dir, { recursive: true, force: true }); }
 });
