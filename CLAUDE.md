@@ -41,6 +41,9 @@ This file is for changing the farm itself.
 - **Batteries fill with USAGE** (lit cells = used, from the bottom / from the left), not with what's left.
 - **Backup cells** are mini batteries: label + % on the left, reset time on the right. No blinking cells; only a subtle
   right-to-left light sweep.
+- **Main battery card:** no blinking or breathing cells (not even above 90%); only the slow scan and bus animations.
+  No "Backup cells feeding in" row. Header summary and headroom line stay one short line each, full text in the hover title.
+- Meeting **Dissent** under a final plan is amber-labelled white text, not red: objections are normal votes, not errors.
 - **Best backup:** only one small outlined "★ best" tag on a single backup cell. No ranking panel, no #2/#3 badges.
   The score lives in `ui/use-score.js` so the board and `status.mjs` always agree.
 - Reset times are bold, white, 12.5px, and turn orange under one hour.
