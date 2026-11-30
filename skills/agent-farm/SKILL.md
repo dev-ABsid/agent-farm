@@ -7,10 +7,12 @@ description: Use Agent Farm, the local multi-agent dashboard on localhost:4800 (
 
 Agent Farm is the user's own local daemon (`farmd`, Node 22, repo `~/agent-farm`) plus a cartoon-city UI.
 
-- **Board:** `http://localhost:4800/?live`. Without `?live` the page shows demo data.
+- **Board:** `http://localhost:4800/`. It is live on port 4800; add `?demo` for demo data.
 - **Data sources:** Claude Code HTTP hooks from both Claude profiles, transcript tails for tokens, and the stdout of the agents it launches.
 - **Quotas:** comes from `clausona` plus per-provider readers.
 - **CLI:** `farm` (`~/.local/bin/farm` pins its own node, so it works without nvm on PATH).
+
+**First, if `~/.agent-farm/local-notes.md` exists, read it:** this machine's account names, profiles, ports and data rules.
 
 Scripts: `~/.claude/skills/agent-farm/scripts/`. Scratch files go in a temp folder such as `${TMPDIR:-/tmp}/agent-farm/`.
 
@@ -22,7 +24,7 @@ $S/ensure-farmd.sh                         # reuse :4800 or start it detached (l
 "$(grep -oE '"/[^"]*/bin/node"' ~/.local/bin/farm | tr -d '"')" $S/status.mjs   # add --all for idle subagents
 ```
 
-`status.mjs` prints bosses, who is waiting on the user, busy subagents and runs, account quota (5-hour and weekly % used, reset time) and open meetings. Relay what matters. Lead with anything **waiting on you**, then low quota. Give the board link. Never paste raw `/state` JSON into the chat.
+`status.mjs` prints bosses, who is waiting on the user, busy subagents and runs, account quota (5-hour and weekly % used, reset time), the **best backup to use now** (the same pick as the ★ best badge on the board) and open meetings. Relay what matters. Lead with anything **waiting on you**, then low quota. Give the board link. Never paste raw `/state` JSON into the chat.
 
 ## 2. Hand work to another model or account (`farm run`)
 
@@ -121,6 +123,7 @@ If you don't answer before the deadline, the fallback drafter writes it. A faile
 - Turn an account off or on: `POST /api/accounts/<id>/enabled {"enabled":false}`.
 - **Restart only with** `$S/safe-restart.sh`. Runs and meetings live in farmd's memory, so it refuses while any are active. Claude sessions are unaffected by a restart: their hooks just fail fast meanwhile.
 - UI edits (`ui/index.html`) are live on the next page load without a restart. Server code changes need a restart.
+- Changing the farm's own code or UI: follow `~/agent-farm/CLAUDE.md` (how to check UI changes, theme tokens, design decisions to keep).
 
 ## Gotchas
 

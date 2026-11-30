@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   Digest,
   DraftRequest,
+  HeldPhase,
   MeetingConfig,
   MeetingMessage,
   MeetingState,
@@ -14,6 +15,11 @@ export interface PendingHostMsg {
   seq: number;
   text: string;
   to?: string;
+}
+
+export interface HeldInfo {
+  from: HeldPhase;
+  at: number;
 }
 
 export interface MeetingRow {
@@ -38,6 +44,8 @@ export interface MeetingRow {
   pendingHost: PendingHostMsg[];
   seats: SeatStatus[];
   draft?: DraftRequest;
+  /** Set while on_hold after a hold from a later phase; resume returns there. */
+  held?: HeldInfo;
   createdAt: number;
   updatedAt: number;
 }
@@ -89,6 +97,7 @@ interface RawMeetingRow {
   pending_host_json: string;
   seats_json: string;
   draft_json: string | null;
+  held_json?: string | null;
   created_at: number | bigint;
   updated_at: number | bigint;
 }
@@ -139,7 +148,13 @@ function mapMeetingRow(raw: RawMeetingRow): MeetingRow {
     updatedAt: Number(raw.updated_at),
   };
   if (raw.draft_json) row.draft = JSON.parse(raw.draft_json) as DraftRequest;
+  if (raw.held_json && row.state === 'on_hold') row.held = JSON.parse(raw.held_json) as HeldInfo;
   return row;
+}
+
+// Only an on_hold row keeps its held phase; any other state drops it.
+function heldJson(row: MeetingRow): string | null {
+  return row.state === 'on_hold' && row.held ? JSON.stringify(row.held) : null;
 }
 
 function mapMessageRow(raw: RawMessageRow): MeetingMessage {
@@ -228,6 +243,9 @@ export function openMeetingDb(dbPath: string): MeetingDb {
   if (!meetingCols.some((c) => c.name === 'draft_json')) {
     db.exec('ALTER TABLE meetings ADD COLUMN draft_json TEXT');
   }
+  if (!meetingCols.some((c) => c.name === 'held_json')) {
+    db.exec('ALTER TABLE meetings ADD COLUMN held_json TEXT');
+  }
 
   const insertMeetingStmt = db.prepare(`
     INSERT INTO meetings (
@@ -235,8 +253,8 @@ export function openMeetingDb(dbPath: string): MeetingDb {
       summary, blind_end_seq, last_summarized_seq, summary_attempted_seq,
       last_checkpoint_bucket, last_digest_seq, last_speaker_id, rr_index,
       tester_rr_index, consecutive_failures, pending_host_json, seats_json,
-      created_at, updated_at, draft_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at, updated_at, draft_json, held_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const selectMeetingStmt = db.prepare('SELECT * FROM meetings WHERE id = ?');
@@ -251,7 +269,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
       limit_count = ?, summary = ?, blind_end_seq = ?, last_summarized_seq = ?,
       summary_attempted_seq = ?, last_checkpoint_bucket = ?, last_digest_seq = ?,
       last_speaker_id = ?, rr_index = ?, tester_rr_index = ?, consecutive_failures = ?,
-      pending_host_json = ?, seats_json = ?, updated_at = ?, draft_json = ?
+      pending_host_json = ?, seats_json = ?, updated_at = ?, draft_json = ?, held_json = ?
     WHERE id = ?
   `);
 
@@ -339,6 +357,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
         row.createdAt,
         row.updatedAt,
         row.draft ? JSON.stringify(row.draft) : null,
+        heldJson(row),
       );
     },
 
@@ -374,6 +393,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
         JSON.stringify(row.seats),
         row.updatedAt,
         row.draft ? JSON.stringify(row.draft) : null,
+        heldJson(row),
         row.id,
       );
     },
@@ -415,6 +435,7 @@ export function openMeetingDb(dbPath: string): MeetingDb {
             JSON.stringify(row.seats),
             row.updatedAt,
             row.draft ? JSON.stringify(row.draft) : null,
+            heldJson(row),
             row.id,
           );
         }

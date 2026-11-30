@@ -24,7 +24,7 @@ const run = (cmd: string, args: string[], cwd: string, input?: string) => new Pr
 });
 
 /** Paths under ~ that must never be sent to Muse (default: the SmileShape repos). */
-function denied(cwd: string): string | undefined {
+export function denied(cwd: string): string | undefined {
   let deny = ['~/Documents/smileshape'];
   try {
     const acc = JSON.parse(readFileSync(join(homedir(), '.agent-farm/accounts.json'), 'utf8')).accounts.find((a: { id: string }) => a.id === 'muse');

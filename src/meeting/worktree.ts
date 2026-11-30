@@ -2,7 +2,7 @@
 // or filtered async copies for non-git projects, under SCRATCH_ROOT.
 import { execFile as execFileCb, spawn } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readlink, rm, stat, symlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readlink, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 const execFile = promisify(execFileCb);
 
 export const SCRATCH_ROOT = process.env.FARM_SCRATCH || join(process.env.FARM_HOME || join(homedir(), '.agent-farm'), 'worktrees');
-const SKIP = new Set(['.git', 'node_modules', '.farm', 'dist', 'build', '.next', 'coverage']);
+const SKIP = new Set(['.git', 'node_modules', '.venv']);
 const DEP_DIRS = ['node_modules', '.venv', 'venv'];
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -30,6 +30,7 @@ function assertInsideScratchRoot(dest: string): void {
 function shouldSkipNonGit(projectDir: string, src: string): boolean {
   const rel = relative(projectDir, src);
   if (!rel) return false;
+  if (rel === '.farm/meetings' || rel.startsWith('.farm/meetings/')) return true;
   for (const seg of rel.split(sep)) {
     if (SKIP.has(seg) || seg.startsWith('.env') || seg.endsWith('.pem') || seg.endsWith('.key')) {
       return true;
@@ -121,16 +122,30 @@ async function linkDepDirs(projectDir: string, dest: string): Promise<void> {
 }
 
 async function copyNonGit(projectDir: string, dest: string): Promise<void> {
-  const { cp } = await import('node:fs/promises');
+  const files: { src: string; rel: string; size: number }[] = [];
+  let total = 0;
+  async function scan(dir: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const src = join(dir, entry.name);
+      if (shouldSkipNonGit(projectDir, src)) continue;
+      if (entry.isDirectory()) { await scan(src); continue; }
+      if (!entry.isFile()) continue; // Do not follow links outside the project.
+      const size = (await lstat(src)).size;
+      if (/\.(mp4|mov)$/i.test(entry.name) && size > 50 * 1024 * 1024) continue;
+      total += size;
+      if (total > 2 * 1024 ** 3) throw new Error('project copy exceeds the 2 GB limit');
+      files.push({ src, rel: relative(projectDir, src), size });
+    }
+  }
+  await scan(projectDir);
   await rm(dest, { recursive: true, force: true });
   await mkdir(dest, { recursive: true });
-  await cp(projectDir, dest, {
-    recursive: true,
-    dereference: false,
-    preserveTimestamps: true,
-    filter: (src) => !shouldSkipNonGit(projectDir, src),
-  });
-  await linkDepDirs(projectDir, dest);
+  try {
+    for (const file of files) {
+      await mkdir(dirname(join(dest, file.rel)), { recursive: true });
+      await copyFile(file.src, join(dest, file.rel));
+    }
+  } catch (err) { await rm(dest, { recursive: true, force: true }); throw err; }
 }
 
 /** Create (or recreate) a worktree for `projectDir` at `dest` with current uncommitted state. */

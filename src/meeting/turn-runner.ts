@@ -15,12 +15,15 @@ export function createTurnRunner(runner: Runner, opts: {
       const dir = seat.provider === 'claude' ? opts.claudeDirs().get(seat.accountId) : undefined;
       const codexHome = seat.provider === 'gpt' ? opts.codexHomes?.().get(seat.accountId) : undefined;
       // Antigravity has no hard "no tools" switch: chat-only turns run in an empty sandbox dir.
-      const cwd = o.mode === 'text' && (seat.provider === 'agy' || seat.provider === 'agy2') && opts.textSandbox ? opts.textSandbox : o.cwd;
+      const agy = seat.provider === 'agy' || seat.provider === 'agy2';
+      // agy only writes inside its workspace: research turns use the research dir as workspace (project stays readable by path)
+      const cwd = o.mode === 'text' && agy && opts.textSandbox ? opts.textSandbox
+        : o.mode === 'research' && agy && o.sandbox?.writable?.[0] ? o.sandbox.writable[0] : o.cwd;
       const spec: RunSpec = {
         requestId: id, provider: seat.provider, model: seat.model, prompt, cwd, accountId: seat.accountId,
         mode: o.mode, timeoutMs: o.timeoutMs, label: o.role === 'tester' ? `${seat.name} · test` : seat.name,
         ...(o.role === 'tester' ? { room: 'lab' } : {}), ...(o.sandbox ? { sandbox: o.sandbox } : {}), ...(dir ? { claudeConfigDir: dir } : {}),
-        ...(codexHome ? { codexHome } : {}),
+        ...(codexHome ? { codexHome } : {}), ...(seat.effort ? { effort: seat.effort } : {}),
       };
       let started = false, cancelled = false;
       const done = (async () => {

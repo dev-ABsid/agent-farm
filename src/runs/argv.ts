@@ -11,7 +11,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
   if (!path.isAbsolute(spec.cwd)) {
     throw new Error(`cwd must be an absolute path: ${spec.cwd}`);
   }
-  if (spec.mode !== 'text' && spec.mode !== 'read' && spec.mode !== 'tools') {
+  if (spec.mode !== 'text' && spec.mode !== 'read' && spec.mode !== 'research' && spec.mode !== 'tools') {
     throw new Error(`Invalid mode: ${String(spec.mode)}`);
   }
 
@@ -34,6 +34,9 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         args.push('--tools', '', '--strict-mcp-config');
       } else if (spec.mode === 'read') {
         args.push('--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
+      } else if (spec.mode === 'research') {
+        // the bwrap sandbox keeps everything but the research dir read-only
+        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,WebSearch,WebFetch,Bash');
       } else {
         // builders/testers must be able to run commands (tests, screenshots), like agy/cursor/codex runs can
         args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash');
@@ -69,7 +72,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       if (spec.mode === 'text') {
         args.push('--mode', 'plan');
       }
-      args.push('-p', spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}` : spec.prompt);
+      args.push('-p', spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}`
+        : spec.mode === 'research' ? `Research mode: you may search the web and write only inside ${spec.sandbox?.writable?.[0] ?? 'the research dir'}; do not change any other file.\n\n${spec.prompt}` : spec.prompt);
       return { cmd, args, env };
     }
 
@@ -85,7 +89,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         'stream-json',
         '--stream-partial-output',
       ];
-      if (spec.mode === 'text' || spec.mode === 'read') {
+      if (spec.mode === 'text' || spec.mode === 'read' || spec.mode === 'research') {
         args.push('--mode', 'ask');
       } else {
         args.push('--force');
@@ -107,8 +111,10 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
           ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
           '-m',
           spec.model,
-          '--sandbox',
-          spec.mode === 'tools' ? 'workspace-write' : 'read-only',
+          // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
+          ...(spec.mode === 'research' && spec.sandbox
+            ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true']
+            : ['--sandbox', spec.mode === 'tools' || spec.mode === 'research' ? 'workspace-write' : 'read-only']),
           '--skip-git-repo-check',
           '-C',
           spec.cwd,
@@ -135,8 +141,10 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
           ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
           '-m',
           spec.model,
-          '--sandbox',
-          spec.mode === 'tools' ? 'workspace-write' : 'read-only',
+          // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
+          ...(spec.mode === 'research' && spec.sandbox
+            ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true']
+            : ['--sandbox', spec.mode === 'tools' || spec.mode === 'research' ? 'workspace-write' : 'read-only']),
           '--skip-git-repo-check',
           '-C',
           spec.cwd,

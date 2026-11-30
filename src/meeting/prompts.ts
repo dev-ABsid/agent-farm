@@ -24,7 +24,10 @@ function participantContext(cfg: MeetingConfig, seat: Seat): string {
     `Outcome: ${cfg.outcome ?? 'plan'}`,
     `Participants: ${participants}`,
     `You: @${seat.id} (${seat.role?.trim() || 'generalist'})`,
-    `You can read the repository at ${cfg.cwd} with read-only tools (read files, search, list). Start from: ${cfg.evidenceFiles?.length ? cfg.evidenceFiles.join(', ') : 'wherever you judge relevant'}. Cite file:line.`,
+    seat.provider === 'muse' ? (cfg.museFiles ? `The meeting's files ARE available to you on your own machine at ${cfg.museFiles} (brief.txt plus the evidence files, numbered). Open and view them before every answer; never say you cannot see the files. Cite them by file name.` : `Meeting local files are unavailable to you.`) : `You can read the repository at ${cfg.cwd} with read-only tools (read files, search, list). Start from: ${cfg.evidenceFiles?.length ? cfg.evidenceFiles.join(', ') : 'wherever you judge relevant'}. Cite file:line.`,
+    `Facts ledger: F<n> means ONLY an entry already in the Facts ledger below, written by the host or a tester. Never number your own observations as F; cite code and files as path:line instead. For every measured number you rely on, cite its F<n>. Label numbers you compute or read yourself as "claim:" and ask the host ([[host: ...]]) or a tester ([[test: ...]]) to turn the claim into a fact.`,
+    `Host: @host is the boss who set up and runs this meeting. The host does not vote but is present and can act on this machine for you: run experiments or scripts live, hold the meeting while testing, generate or fetch files and images, check facts, or decide open questions. Ask with [[host: <what you need and why>]] anywhere in your message; the discussion continues and the host replies in the chat.`,
+    ...(cfg.research ? [`Research: you may search and fetch the web. To try someone else's code, clone it into ${cfg.research.dir}/<repo-name> (shallow: git clone --depth 1). Before cloning, list ${cfg.research.dir} and read ${cfg.research.dir}/REPOS.md; if the repo is already there, use that copy. After cloning, append one line to REPOS.md: repo URL, folder, who cloned it, why. You may only write inside ${cfg.research.dir}.`] : []),
     ...(cfg.evidence ? [`Host notes:\n${cfg.evidence}`] : []),
     `Argue from evidence (code you read, test results); challenge others by @id and #message number. ${cfg.testers.length ? 'Request a check with [[test: <what to run or check>]].' : 'There are no testers.'} Address someone by starting with @id. End with [ready] when discussion has converged and you have nothing new. Keep messages focused, usually under ~200 words.`,
   ].join('\n');
@@ -113,6 +116,9 @@ ${ctx.plan}`;
   draft(cfg, seat, { request, summary }) {
     return `${participantContext(cfg, seat)}
 
+Every measured number in the document must cite an F<n>.
+Facts ledger:
+${(request.facts ?? []).map(f => `${f.id}: ${f.result}`).join('\n') || '(none)'}
 Write the ${request.outcome} outcome document in markdown with sections: Outcome; Why (evidence and test results with #refs); Alternatives considered and why rejected; Risks / open questions.${request.outcome === 'fix' ? ' Include the concrete change (files and diff-level description) and how it was or should be verified.' : ''}
 ${request.previous && request.objections.length ? `Revise the previous version and explicitly address each objection.\nPrevious version:\n${request.previous}\nObjections:\n${request.objections.map(o => `@${o.seat}: ${o.note}`).join('\n')}` : ''}
 Rolling summary:

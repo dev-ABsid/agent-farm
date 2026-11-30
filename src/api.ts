@@ -1,10 +1,11 @@
 // JSON API under /api/* (owned by the boss). Used by the UI and the `farm` CLI.
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve, basename } from 'node:path';
 import type { Runner, RunSpec, RunProvider, MeetingEngine, MeetingConfig, MeetingCommand } from './core/contracts-s2.ts';
 import type { AccountRecord } from './core/types.ts';
 import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALLBACK_SEATS, type SeatInput } from './runs/seats.ts';
+import { uploadMuseMeetingFiles } from './meeting/muse-files.ts';
 import { scratchDirFor, prepareWorktree } from './meeting/worktree.ts';
 import { applyEffort, availableModels } from './runs/effort.ts';
 import { homedir } from 'node:os';
@@ -146,6 +147,13 @@ export function createApi(d: ApiDeps) {
         const evidenceFiles = ((b.evidenceFiles || []) as unknown[]).map(String);
         const missing = evidenceFiles.find((f) => !existsSync(resolve(cwd, f)));
         if (missing) return bad(`evidence file not found: ${missing}`);
+        let research: MeetingConfig['research'];
+        if (b.research) {
+          const dir = resolve(String(b.research.dir || ''));
+          if (!dir.startsWith('/home/ab/Documents/tmp/')) return bad('research.dir must be under /home/ab/Documents/tmp/');
+          mkdirSync(dir, { recursive: true });
+          research = { dir };
+        }
         const rounds = Array.isArray(b.rounds) && b.rounds.length ? b.rounds.map(Number) : [60, 120];
         if (rounds.some((n: number) => !Number.isInteger(n) || n < 2 || n > 500)) return bad('rounds must be whole numbers between 2 and 500');
         let fallbackDrafter: MeetingConfig['fallbackDrafter'];
@@ -161,12 +169,16 @@ export function createApi(d: ApiDeps) {
         const cfg: MeetingConfig = {
           id, title: String(b.title).slice(0, 120), agenda: String(b.agenda),
           evidence: (typeof b.evidence === 'string' ? b.evidence : '').slice(0, 12_000),
-          ...(evidenceFiles.length ? { evidenceFiles } : {}), outcome, ...(fallbackDrafter ? { fallbackDrafter } : {}),
+          ...(evidenceFiles.length ? { evidenceFiles } : {}), ...(research ? { research } : {}), outcome, ...(fallbackDrafter ? { fallbackDrafter } : {}),
           draftTimeoutMs: Number(b.draftTimeoutMs) || 600_000, maxRevisions: Number(b.maxRevisions) || 3,
-          participants, testers, rounds,
+          participants, testers, rounds, devilsAdvocate: b.devilsAdvocate === true,
           cwd, testCwd: testers.length ? testCwd : cwd, checkpointEvery: Number(b.checkpointEvery) || 20,
           turnTimeoutMs: Number(b.turnTimeoutMs) || 300_000, testTimeoutMs: Number(b.testTimeoutMs) || 600_000,
         };
+        if (participants.some(p => p.provider === 'muse')) {
+          try { cfg.museFiles = await uploadMuseMeetingFiles(cfg); }
+          catch (err) { console.warn(`[meeting ${id}] Muse evidence unavailable: ${String(err)}`); cfg.museFiles = ''; }
+        }
         d.engine.create(cfg);
         d.onMeetingCreated(cfg);
         if (b.start !== false) d.engine.command(id, `start-${id}`, { type: 'start' });
@@ -198,5 +210,5 @@ function listEntry(m: ReturnType<MeetingEngine['get']>) {
 
 function summaryOf(m: ReturnType<MeetingEngine['get']>) {
   if (!m) return null;
-  return { id: m.config.id, title: m.config.title, state: m.state, holdReason: m.holdReason, round: m.round, counted: m.counted, limit: m.limit, inFlight: m.inFlight };
+  return { id: m.config.id, title: m.config.title, state: m.state, holdReason: m.holdReason, heldFrom: m.heldFrom, round: m.round, counted: m.counted, limit: m.limit, inFlight: m.inFlight };
 }
