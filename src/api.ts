@@ -1,4 +1,7 @@
 // JSON API under /api/* (owned by the boss). Used by the UI and the `farm` CLI.
+import type { Loops } from './runs/loop.ts';
+import type { History } from './logging/history.ts';
+import { flog } from './logging/farm-log.ts';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve, basename } from 'node:path';
@@ -31,6 +34,9 @@ export interface ApiDeps {
   onMeetingCreated: (cfg: MeetingConfig) => void;
   isEnabled: (accountId: string) => boolean;
   setAccountEnabled: (id: string, enabled: boolean) => Promise<AccountRecord | null>;
+  loops?: Loops;
+  history?: History;
+  openUrl?: (url: string) => void;   // hands a vscode:// link to the desktop VS Code (the board may run inside its integrated browser)
 }
 
 const readCapped = (file: string, cap: number) => {
@@ -40,7 +46,11 @@ const readCapped = (file: string, cap: number) => {
   return t.length > cap ? t.slice(0, cap) + '\n…[truncated]' : t;
 };
 
+const UI_ERRORS_PER_HOUR = 60;
+const str = (v: unknown, n: number) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n);
+
 export function createApi(d: ApiDeps) {
+  let uiErrHour = 0, uiErrCount = 0;
   return async (method: string, path: string, body: unknown, query: Record<string, string>): Promise<Res> => {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
     const seg = path.split('/').filter(Boolean);
@@ -56,6 +66,46 @@ export function createApi(d: ApiDeps) {
       const account = await d.setAccountEnabled(id, b.enabled);
       if (!account) return bad(`account not found: ${id}`, 404);
       return ok({ ok: true, account });
+    }
+
+    // ───── open a Claude chat in the VS Code extension ─────
+    if (method === 'POST' && path === '/open-chat') {
+      const sessionId = typeof b.sessionId === 'string' ? b.sessionId : '';
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) return bad('sessionId must be a session UUID');
+      if (!d.openUrl) return bad('opening chats is not available', 503);
+      d.openUrl(`vscode://anthropic.claude-code/open?session=${sessionId}`);
+      return ok({ opened: true });
+    }
+
+    // ───── board errors, notes, run history ─────
+    if (method === 'POST' && path === '/client-errors') {
+      const hour = Math.floor(Date.now() / 3_600_000);
+      if (hour !== uiErrHour) { uiErrHour = hour; uiErrCount = 0; }
+      if (++uiErrCount > UI_ERRORS_PER_HOUR) return ok({ logged: false, reason: 'rate limited' });
+      const message = str(b.message, 500);
+      if (!message) return bad('message is required');
+      const source = str(b.source, 200).split('/').pop()?.split('?')[0] ?? '';
+      const line = Number.isFinite(b.line) ? b.line : null, col = Number.isFinite(b.col) ? b.col : null;
+      flog('error', 'ui.error', `[ui] ${message}${source ? ` (${source}:${line ?? '?'})` : ''}`,
+        { message, source, line, col, stack: str(b.stack, 1500), page: str(b.page, 200) });
+      return ok({ logged: true });
+    }
+    if (seg[0] === 'notes' && seg.length === 1) {
+      if (!d.history) return bad('history unavailable', 503);
+      if (method === 'GET') return ok({ notes: d.history.notes({ limit: Number(query.limit) || 50, since: Number(query.since) || 0 }) });
+      if (method === 'POST') {
+        const text = typeof b.text === 'string' ? b.text.trim() : '';
+        if (!text) return bad('text is required');
+        if (text.length > 2000) return bad('text must be at most 2000 characters');
+        const running = d.runner.list().filter((r) => r.status === 'running').map((r) => ({ id: r.id, label: r.spec.label ?? null, provider: r.spec.provider, phase: r.phase ?? null }));
+        const note = d.history.addNote(text, { runningRuns: running });
+        flog('info', 'note', `[note #${note.id}] ${text.slice(0, 200)}`, { noteId: note.id, text, runningRuns: running.length });
+        return ok({ note });
+      }
+    }
+    if (method === 'GET' && path === '/runs/history') {
+      if (!d.history) return bad('history unavailable', 503);
+      return ok({ runs: d.history.runs({ limit: Number(query.limit) || 50, since: Number(query.since) || 0 }) });
     }
 
     // ───── runs ─────
@@ -107,6 +157,19 @@ export function createApi(d: ApiDeps) {
           label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),
           ...(b.room ? { room: String(b.room) } : {}), ...(b.bossKey ? { bossKey: String(b.bossKey) } : {}),
         };
+        const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
+        if (wantsLoop) {
+          if (!d.loops) return bad('loops are not available', 501);
+          const maxTurns = b.maxTurns === undefined ? 8 : Number(b.maxTurns);
+          const stopAtQuota = b.stopAtQuota === undefined ? undefined : Number(b.stopAtQuota);
+          if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 100) return bad('maxTurns must be 1–100');
+          if (stopAtQuota !== undefined && !(stopAtQuota > 0 && stopAtQuota <= 100)) return bad('stopAtQuota must be 1–100');
+          return ok({ loop: d.loops.start(spec, {
+            ...(b.until ? { until: String(b.until) } : {}), ...(b.doneFile ? { doneFile: String(b.doneFile) } : {}),
+            ...(b.doneCmd ? { doneCmd: String(b.doneCmd) } : {}), maxTurns, ...(stopAtQuota !== undefined ? { stopAtQuota } : {}),
+            allowFallback: b.allowFallback === true,
+          }) });
+        }
         try {
           return ok({ run: d.runner.start(spec) });
         } catch (err) {
@@ -122,6 +185,15 @@ export function createApi(d: ApiDeps) {
       if (!run) return bad('run not found', 404);
       if (method === 'GET' && seg.length === 2) return ok({ run: query.wait ? await d.runner.wait(run.id) : run });
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.runner.cancel(run.id) });
+    }
+
+    // ───── loops ─────
+    if (seg[0] === 'loops' && d.loops) {
+      if (method === 'GET' && seg.length === 1) return ok({ loops: d.loops.list() });
+      const loop = d.loops.get(seg[1] ?? '');
+      if (!loop) return bad('loop not found', 404);
+      if (method === 'GET' && seg.length === 2) return ok({ loop: query.wait ? await d.loops.wait(loop.id) : loop });
+      if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.loops.cancel(loop.id) });
     }
 
     // ───── meetings ─────
@@ -177,7 +249,7 @@ export function createApi(d: ApiDeps) {
         };
         if (participants.some(p => p.provider === 'muse')) {
           try { cfg.museFiles = await uploadMuseMeetingFiles(cfg); }
-          catch (err) { console.warn(`[meeting ${id}] Muse evidence unavailable: ${String(err)}`); cfg.museFiles = ''; }
+          catch (err) { flog('warn', 'meeting.muse', `[meeting ${id}] Muse evidence unavailable: ${String(err)}`, { meetingId: id }); cfg.museFiles = ''; }
         }
         d.engine.create(cfg);
         d.onMeetingCreated(cfg);

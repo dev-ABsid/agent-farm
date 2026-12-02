@@ -3,6 +3,7 @@
 //   farm runs → runner stream → runToAgent → store.commitAgent → SSE
 //   meetings → engine events → store.commitMessage (persisted) / publishEphemeral (typing) → SSE
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,9 +20,11 @@ import { fetchCursorPlan, fetchCursorUsage, cursorQuota } from './usage/cursor.t
 import { fetchMiraiUsage, miraiReading } from './usage/mirai.ts';
 import { fetchMuseUsage, museReading } from './usage/muse.ts';
 import { fetchCodexUsage } from './usage/codex.ts';
+import { fetchCodexLive, resolveCodexBin } from './usage/codex-live.ts';
 import { createRunner } from './runs/runner.ts';
 import { buildArgv } from './runs/argv.ts';
 import { runToAgent, runAgentKey } from './runs/city.ts';
+import { createLoops, loopTask, looksUnfinished } from './runs/loop.ts';
 import { resolveSeats } from './runs/seats.ts';
 import { createMeetingEngine } from './meeting/engine.ts';
 import { prompts } from './meeting/prompts.ts';
@@ -29,8 +32,10 @@ import { createTurnRunner } from './meeting/turn-runner.ts';
 import { resetWorktree, removeWorktree } from './meeting/worktree.ts';
 import { renderOutcome } from './meeting/outcome.ts';
 import { createApi } from './api.ts';
+import { initFarmLog, flog } from './logging/farm-log.ts';
+import { createHistory, type PhaseMark } from './logging/history.ts';
 import type { AccountRecord, AgentEvent, AgentRecord, FarmMessage } from './core/types.ts';
-import type { BuildArgv, MeetingConfig } from './core/contracts-s2.ts';
+import type { BuildArgv, MeetingConfig, RunRecord } from './core/contracts-s2.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = process.env.FARM_HOME || join(homedir(), '.agent-farm');
@@ -58,7 +63,10 @@ export async function main() {
   // Agents we launch (testers especially) need `node`/`npm` even when nvm isn't loaded in this shell.
   const nodeBin = dirname(process.execPath);
   if (!(process.env.PATH || '').split(':').includes(nodeBin)) process.env.PATH = `${nodeBin}:${process.env.PATH || ''}`;
+  initFarmLog(join(HOME, 'logs'));
   const store = createStore(join(HOME, 'farm.db'));
+  const history = createHistory(join(HOME, 'farm.db'));
+  const phaseMarks = new Map<string, PhaseMark[]>();   // run id → phase timeline, saved with the run when it ends
   const tailer = createTranscriptTailer(store);
   const transcripts = new Map<string, string>();          // agent key → transcript path (paths only)
   // Tokens used today through Agent Farm, per account — persisted so restarts don't lose them; resets at local midnight.
@@ -141,10 +149,11 @@ export async function main() {
             if (x.provider === 'gpt') {
               const home = x.codexHome ? expand(x.codexHome) : join(homedir(), '.codex');
               const guard = configMentionsMirai(home);       // Mirai isolation guard
-              if (guard) console.warn(`[usage] WARNING: ${join(home, 'config.toml')} mentions Mirai — GPT account ${x.id} must not route to Mirai`);
+              if (guard) flog('warn', 'usage.mirai-guard', `[usage] ${join(home, 'config.toml')} mentions Mirai — GPT account ${x.id} must not route to Mirai`, { accountId: x.id });
               // codex:<name> profiles are read by clausona (→ gpt:<name>, merged below); ~/.codex is not a clausona profile
               const cl = (await clausonaP).find((a) => a.id === x.id);
-              const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : fetchCodexUsage(home, Date.now());
+              const live = cl?.quota && cl.quota.state !== 'unknown' ? null : guard ? null : await fetchCodexLive(resolveCodexBin(x.command), home);
+              const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : live ?? fetchCodexUsage(home, Date.now());
               return [x.id, { quota, note: guard ? MIRAI_NOTE : undefined }];
             }
             if (x.provider === 'muse') return [x.id, museReading(await fetchMuseUsage(x.usageAction ?? ''), Date.now())];
@@ -202,14 +211,58 @@ export async function main() {
       }
     },
     onPhaseChange: (run, prev, next) => {
-      console.log(`[run ${run.id}] phase ${prev ?? 'init'} → ${next}${run.diagnosis ? ' · ' + run.diagnosis : ''}`);
+      const marks = phaseMarks.get(run.id) ?? []; marks.push([next, Date.now()]); phaseMarks.set(run.id, marks);
+      if (phaseMarks.size > 2000) phaseMarks.delete(phaseMarks.keys().next().value as string);
+      flog(next === 'stalled' ? 'warn' : 'info', 'run.phase', `[run ${run.id}] phase ${prev ?? 'init'} → ${next}${run.diagnosis ? ' · ' + run.diagnosis : ''}`,
+        { runId: run.id, from: prev ?? null, to: next, diagnosis: run.diagnosis ?? null, provider: run.spec.provider, accountId: run.spec.accountId });
     },
   });
+  const recorded = new Set<string>();
+  const recordRun = (run: RunRecord) => {
+    if (recorded.has(run.id)) return;
+    recorded.add(run.id); if (recorded.size > 2000) recorded.delete(recorded.values().next().value as string);
+    const marks = phaseMarks.get(run.id) ?? []; phaseMarks.delete(run.id);
+    const unfinished = run.status === 'done' && looksUnfinished(run.finalText);
+    try { history.recordRun(run, marks, unfinished); } catch (err) { flog('error', 'history.error', `[history] could not save run ${run.id}: ${(err as Error).message}`); }
+    const secs = Math.round(((run.endedAt ?? Date.now()) - run.startedAt) / 1000);
+    flog(run.status === 'done' || run.status === 'cancelled' ? 'info' : 'warn', 'run.end',
+      `[run ${run.id}] ${run.status} after ${secs}s · ${run.spec.provider}/${run.spec.model}${run.diagnosis || run.error ? ' · ' + (run.diagnosis || run.error || '').slice(0, 160) : ''}`,
+      { runId: run.id, status: run.status, provider: run.spec.provider, model: run.spec.model, accountId: run.spec.accountId, label: run.spec.label ?? null,
+        seconds: secs, attempts: run.attempts, retryOf: run.retryOf ?? null, diagnosis: run.diagnosis ?? null, error: run.error?.slice(0, 500) ?? null,
+        tokensIn: run.tokens.in, tokensOut: run.tokens.out, unfinished, loopId: run.spec.loop?.id ?? null });
+  };
   const meteredRuns = new Set<string>();   // each run's tokens are metered exactly once
+  const quotaUsed = (accountId: string): number | null => {
+    const q = store.snapshot().accounts.find((a) => a.id === accountId)?.quota;
+    const pcts = [q?.session, q?.weekly, ...(Array.isArray(q?.scoped) ? q.scoped : [])].map((w) => w?.usedPercent).filter((n): n is number => typeof n === 'number');
+    return pcts.length ? Math.max(...pcts) : null;
+  };
+  const loopLogged = new Map<string, string>();
+  const loops = createLoops({
+    runner, quotaUsed, refreshQuota: () => usage(true),
+    onChange: (loop, runId) => {
+      const key = `${loop.state}|${loop.turn}|${loop.stopReason ?? ''}`;   // quota ticks every 2 min would flood the log
+      if (loopLogged.get(loop.id) !== key) {
+        loopLogged.set(loop.id, key);
+        flog(loop.stopReason === 'error' ? 'warn' : 'info', loop.state === 'stopped' ? 'loop.stop' : 'loop', `[loop ${loop.id}] ${loopTask(loop)}`,
+          { loopId: loop.id, state: loop.state, turn: loop.turn, maxTurns: loop.cond.maxTurns, stopReason: loop.stopReason ?? null, stopDetail: loop.stopDetail ?? null, quotaPct: loop.quotaPct ?? null, runIds: loop.runIds });
+      }
+      const prev = runId ? store.getAgent(runAgentKey(runId)) : undefined;
+      if (prev) publish(store.commitAgent({ ...prev, task: loopTask(loop), lastEventAt: Date.now(),
+        ...(loop.state === 'stopped' ? { lastTool: { name: 'loop', summary: `■ ${loop.stopReason}${loop.stopDetail ? ' · ' + loop.stopDetail : ''}` } } : {}) }));
+    },
+  });
   runner.onUpdate((run, u) => {
+    if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running') recordRun(run);
     if (run.id.startsWith('mtg-') && run.spec.room !== 'lab') return;   // meeting chat turns live in the meeting room; testers show in the Testing Lab
     const now = Date.now();
     const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
+    const loop = run.spec.loop ? loops.forRun(run.id) : undefined;
+    if (next && loop) next.task = loopTask(loop);
+    if (next && !run.spec.loop && u.kind === 'result' && looksUnfinished(run.finalText)) {
+      next.lastTool = { name: 'loop', summary: 'stopped before finishing · re-run with --until to keep it going' };
+      flog('info', 'run.unfinished', `[run ${run.id}] ended saying it is not complete; re-run with --until "<marker>" to keep it going in the same session`, { runId: run.id });
+    }
     if (next) publish(store.commitAgent(next));
     // Meeting runs (testers included) are metered once, by the turn runner's onFinished.
     if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running' && !run.id.startsWith('mtg-') && !meteredRuns.has(run.id)) {
@@ -248,7 +301,7 @@ export async function main() {
       }
       if ((ev.state === 'finalized' || ev.state === 'ended') && snap && snap.config.testCwd !== snap.config.cwd) {
         meetingCwds.delete(snap.config.testCwd);
-        removeWorktree(snap.config.cwd, snap.config.testCwd).catch((err) => console.warn(`[meeting ${snap.config.id}] worktree cleanup failed: ${(err as Error).message}`));
+        removeWorktree(snap.config.cwd, snap.config.testCwd).catch((err) => flog('warn', 'meeting.worktree', `[meeting ${snap.config.id}] worktree cleanup failed: ${(err as Error).message}`, { meetingId: snap.config.id }));
       }
     }
     else if (ev.type === 'digest') publish(store.commitMessage('meeting.digest', { meetingId: ev.meetingId, digest: ev.digest }));
@@ -267,7 +320,13 @@ export async function main() {
 
   const api = createApi({
     runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
-    isEnabled, setAccountEnabled,
+    isEnabled, setAccountEnabled, loops, history,
+    openUrl: (url) => {
+      const child = spawn(existsSync('/usr/bin/code') ? '/usr/bin/code' : 'code', ['--open-url', url], { detached: true, stdio: 'ignore' });
+      child.on('error', (err) => flog('warn', 'open-chat', `[open-chat] could not run code --open-url: ${err.message}`));
+      child.unref();
+      flog('info', 'open-chat', `[open-chat] ${url}`);
+    },
     onMeetingCreated: (cfg) => {
       meetingCwds.set(cfg.testCwd, cfg);
       publish(store.commitMessage('meeting.created', { meetingId: cfg.id, title: cfg.title, participants: cfg.participants, testers: cfg.testers }));
@@ -350,17 +409,23 @@ export async function main() {
     setInterval(() => usage(), USAGE_EVERY), setInterval(() => store.prune(Date.now()), PRUNE_EVERY),
   ];
   usage();
-  console.log(`farmd listening on http://localhost:${server.port}  (db: ${join(HOME, 'farm.db')})`);
+  flog('info', 'farmd.start', `farmd listening on http://localhost:${server.port}  (db: ${join(HOME, 'farm.db')})`, { port: server.port, pid: process.pid });
 
   let stopping = false;
   const stop = async () => {
     if (stopping) return; stopping = true;
+    flog('info', 'farmd.stop', 'farmd stopping', { pid: process.pid });
     timers.forEach(clearInterval);
     await engine.shutdown().catch(() => {});
     await runner.shutdown().catch(() => {});
-    await server.close(); store.close(); process.exit(0);
+    await server.close(); store.close(); history.close(); process.exit(0);
   };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
+  const crash = (kind: string) => (err: unknown) => {
+    flog('error', 'farmd.crash', `farmd ${kind}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    process.exit(1);
+  };
+  process.on('uncaughtException', crash('uncaught exception')); process.on('unhandledRejection', crash('unhandled rejection'));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main();

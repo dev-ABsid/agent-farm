@@ -13,7 +13,7 @@ h1 span{color:#ffcf5a}
 .legend b{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
 h2{font-family:Fredoka;font-weight:600;font-size:22px;margin:28px 0 12px;display:flex;align-items:baseline;gap:12px}
 h2 small{font-family:"Space Grotesk";font-weight:400;font-size:13.5px;color:#8b94bb}
-.grid{display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 .card{position:relative;border-radius:22px;border:1px solid rgba(140,160,255,.2);background:linear-gradient(180deg,#171c44,#0e1230);padding:12px 12px 14px;text-align:center;overflow:hidden}
 .card::after{content:"";position:absolute;left:50%;top:150px;width:110px;height:14px;margin-left:-55px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,138,92,.4),transparent)}
 .num{position:absolute;top:10px;left:12px;font-family:"JetBrains Mono";font-size:12px;color:#566089}
@@ -41,7 +41,7 @@ h2 small{font-family:"Space Grotesk";font-weight:400;font-size:13.5px;color:#8b9
 const { SPECIES, SPECIES_IDS, workerSVG } = AFChars;
 const C = { claude: "#ff8a5c", codex: "#34e0a8", cursor: "#7fb0ff" };
 const ST = [["working", "Working", "#34e0a8"], ["thinking", "Thinking", "#b38cff"], ["waiting", "Needs you", "#ffb547"], ["error", "Failing", "#ff4f6d"], ["done", "Done", "#34e0a8"], ["idle", "Sleeping", "#8b94bb"]];
-let h = `<header><div><h1>Agent Farm · <span>Worker designs</span></h1><div class="sub">12 original face-only characters. They float in their rooms; body color = the account powering them.</div></div>
+let h = `<header><div><h1>Agent Farm · <span>Worker designs</span></h1><div class="sub">8 original face-only characters. They float in their rooms; body color = the account powering them.</div></div>
   <div class="legend"><span><b style="background:${C.claude}"></b>Claude</span><span><b style="background:${C.codex}"></b>Codex</span><span><b style="background:${C.cursor}"></b>Cursor</span></div></header>`;
 h += `<h2>Species <small>pick one for everyone, or mix them · big = working, small = thinking (Codex) and sleeping (Cursor)</small></h2><div class="grid">`;
 SPECIES_IDS.forEach((k, i) => {
@@ -50,14 +50,14 @@ SPECIES_IDS.forEach((k, i) => {
     <div class="mini">${workerSVG("m1" + k, "thinking", { species: k, color: C.codex, exact: true })}${workerSVG("m2" + k, "idle", { species: k, color: C.cursor, exact: true })}</div></div>`;
 });
 h += `</div><h2>Moods <small>every species reacts to its agent's status the same way</small></h2>`;
-for (const [k, col] of [["jelly", C.codex], ["bulb", C.claude]]) {
+for (const [k, col] of [["jelly", C.codex], ["axolotl", C.claude], ["snail", C.cursor]]) {
   h += `<div class="row"><div class="lbl">${SPECIES[k].name}</div>${ST.map(([st, l, c]) => `<div class="cell">${workerSVG("s" + k + st, st, { species: k, color: col, exact: true })}<span style="color:${c}">${l}</span></div>`).join("")}</div>`;
 }
 h += `<h2>Role gear <small>added automatically by the room the agent works in</small></h2><div class="gear">`;
 for (const [role, title, desc, sps] of [
-  ["dev", "Development · headset", "Dev Floor 1 & 2 — headset with mic", ["blob", "bot", "spark", "saucer"]],
-  ["research", "Research & Review · specs", "Round glasses + floating magnifier", ["orb", "shroom", "wisp", "kitty"]],
-  ["test", "Testing · lab goggles", "Goggles + bubbling flask", ["cube", "flame", "bulb", "jelly"]]]) {
+  ["dev", "Development · headset", "Dev Floor 1 & 2 — headset with mic", ["axolotl", "mug", "crab", "lantern"]],
+  ["research", "Research & Review · specs", "Round glasses + floating magnifier", ["snail", "bunny", "cloud", "jelly"]],
+  ["test", "Testing · lab goggles", "Goggles + bubbling flask", ["bunny", "axolotl", "jelly", "crab"]]]) {
   const cols = [C.claude, C.codex, C.cursor, C.codex];
   h += `<div class="gp"><h3>${title}</h3><p>${desc}</p><div class="line">${sps.map((s, i) => workerSVG("g" + role + s, i === 1 ? "thinking" : "working", { species: s, color: cols[i], role, exact: true })).join("")}</div></div>`;
 }

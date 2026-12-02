@@ -11,6 +11,10 @@ This file is for changing the farm itself.
 - `skills/agent-farm/`: the Claude Code skill. `~/.claude/skills/agent-farm` is a symlink to it, so edit it here.
   Machine-specific notes (account names, profiles, ports) live in `~/.agent-farm/local-notes.md`, never in the repo.
 - `tests/`: `node --no-warnings --test 'tests/**/*.test.ts'`.
+- Logs for debugging the farm itself (`src/logging/`): `~/.agent-farm/logs/farmd-YYYY-MM-DD.jsonl` (one JSON line per event,
+  kept 14 days: `run.phase`, `run.end`, `loop`, `ui.error` from the board, `note`, `farmd.crash`, …), the same lines with
+  timestamps in `~/.agent-farm/farmd.log`, and the `run_history` + `notes` tables in `~/.agent-farm/farm.db` (kept for good).
+  Start any farm bug hunt there. Log labels, ids, statuses and timings only, never prompt text or replies.
 
 ## Running and checking
 
@@ -50,6 +54,13 @@ This file is for changing the farm itself.
 - Meeting chat: no participant strip and no meeting tabs in the header (`#chat-seats`, `#chat-mlist` hidden), agent messages preview 5 lines before
   "view more", the composer is one row (message box, recipient, ⚡ interrupt toggle, Send), and the meeting status is a thin
   progress line plus one row: round/phase text and icon-only controls (⏸ ✓ ■, labels in the tooltip).
+- **Worker species (8, 4 per row):** Lantern, Jelly, Axolotl, Bunny, Crab, Snail, Mug, Cloud. The user dropped Rocket,
+  Cactus, Comet, Gem and Moth, and the earlier round set. Each has a distinct silhouette; the new ones use the Lantern's
+  lit look (gradient, rim light, glow). The old round bodies live on only as `BOSS_BASES` for the themed bosses.
+- **Boss Room:** the 4 most recently active open chats always stay (`BOSS_ROOM_KEEP`); any other boss, and every closed
+  chat, goes to the sleep pods after 10 minutes idle (`BOSS_DOCK_AFTER`).
+- Hovering a worker makes its boss react (card glows in the team colour, the boss hops once, a spotlight under the chair; same glow on a sleeping boss's pod). No connecting line: the user found lines too busy with several agents working.
+- Boss Room header counts `working · idle · asleep`, not "awake" (idle sessions still sit in the room).
 - Boss cards show tool activity in plain English (`humanTool`); the raw command is in the hover title.
 - No "AGENT CITY / N projects" heading on the board. The top-left label reads "multi-agent city · V1". The logo is the
   barn-with-skyline mark (also the favicon, inline SVG).

@@ -32,8 +32,22 @@ $S/ensure-farmd.sh                         # reuse :4800 or start it detached (l
 farm run --seat sonnet-ir --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--label X] [--wait]
 farm run --provider claude --account claude:ir --model claude-sonnet-5-5 --prompt "…" --wait
 farm run --provider gpt --account gpt:default --model gpt-6.1-terra --prompt "…" --mode text --wait
-farm runs        ·   farm cancel <runId>
+farm runs   ·   farm loops   ·   farm cancel <runId | loopId>
 ```
+
+- **Long jobs: keep going until done.** GPT models often end a turn early and say "not complete". Add a done
+  condition and the farm sends "continue, you are not done" into the **same session** (`codex exec resume`,
+  `claude --resume`, agy `--conversation`, cursor `--resume`) until it is met:
+  ```bash
+  farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" --done-file PHASEB_NOTES.md \
+           --max-turns 12 --stop-at-quota 65 --timeoutMs 3600000 --wait
+  ```
+  Done = `--until` text in `--done-file` (or in the final message without a file), and/or `--done-cmd "npm test"`
+  exits 0. `--max-turns` defaults to 8. `--stop-at-quota N` stops when the account's 5h or weekly use reaches N%,
+  checked before each turn and every 2 minutes during one. The loop never switches account unless
+  `--allow-fallback`. Each turn still has the normal `--timeoutMs` (10 min default); a timed-out turn is continued.
+  The board shows "turn 3/12 · waiting for … · quota %" and the stop reason (done / quota / turn-limit / error /
+  cancelled). Don't write your own restart loops for this.
 
 - **Seats** (`curl -s localhost:4800/api/seats`) include:
 
@@ -124,6 +138,14 @@ If you don't answer before the deadline, the fallback drafter writes it. A faile
 - **Restart only with** `$S/safe-restart.sh`. Runs and meetings live in farmd's memory, so it refuses while any are active. Claude sessions are unaffected by a restart: their hooks just fail fast meanwhile.
 - UI edits (`ui/index.html`) are live on the next page load without a restart. Server code changes need a restart.
 - Changing the farm's own code or UI: follow `~/agent-farm/CLAUDE.md` (how to check UI changes, theme tokens, design decisions to keep).
+
+## 5. Logs, run history and friction notes
+
+- `farm history [--limit N] [--failed]`: finished runs (seat, status, duration, why it stopped). Kept across restarts.
+- `farm note "what went wrong"`: when the user complains about the farm ("quota looks wrong", "board froze"), save it as a
+  note right away, then carry on. `farm notes` lists them.
+- Debugging the farm: read `~/.agent-farm/logs/farmd-<today>.jsonl` (run phases and ends, loops, board JS errors as
+  `ui.error`, crashes) before guessing.
 
 ## Gotchas
 

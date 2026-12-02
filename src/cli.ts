@@ -4,8 +4,11 @@
 //   farm hooks install|uninstall|status [acct]   Claude Code hooks in every clausona profile
 //
 //   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--wait]
+//   farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" [--done-file NOTES.md] [--done-cmd "npm test"] [--max-turns 12] [--stop-at-quota 65] [--allow-fallback] [--wait]
 //   farm run --provider cursor --model deepseek-v41-flash-1017-low --prompt "…"
 //   farm runs                                    list runs        · farm cancel <runId>
+//   farm history [--limit N] [--failed]          finished runs, kept across restarts
+//   farm note "what went wrong"                  save a friction note · farm notes [--limit N]
 //
 //   farm meeting start <config.json>             create + start (prints the id)
 //   farm meeting watch <id> [--after N] [--timeout S]   block until the next digest (checkpoint/hold/limit/test/final)
@@ -16,6 +19,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { request } from 'node:http';
+import { looksUnfinished } from './runs/loop.ts';
 import { fetchClausona } from './usage/clausona.ts';
 import { installClaudeHooks, uninstallClaudeHooks, FARM_URL_PREFIX } from './install/claude-hooks.ts';
 
@@ -100,9 +104,27 @@ async function run() {
     for (const k of ['seat', 'provider', 'model', 'prompt', 'label', 'room', 'mode', 'account', 'requestId', 'bossKey', 'timeoutMs', 'effort']) if (typeof f[k] === 'string') body[k === 'account' ? 'accountId' : k] = f[k];
     if (typeof f.task === 'string') body.taskFile = f.task;
     if (typeof f.brief === 'string') body.briefFile = f.brief;
-    const { run } = await api('POST', '/runs', body);
+    for (const [k, key] of [['until', 'until'], ['done-file', 'doneFile'], ['done-cmd', 'doneCmd']] as const) if (typeof f[k] === 'string') body[key] = f[k];
+    if (typeof f['max-turns'] === 'string') body.maxTurns = Number(f['max-turns']);
+    if (typeof f['stop-at-quota'] === 'string') body.stopAtQuota = Number(f['stop-at-quota']);
+    if (f['allow-fallback']) body.allowFallback = true;
+    const res = await api('POST', '/runs', body);
+    if (res.loop) {
+      const l = res.loop;
+      console.log(`loop ${l.id} · ${l.provider} · up to ${l.cond.maxTurns} turns${l.cond.stopAtQuota ? ` · stops at ${l.cond.stopAtQuota}% quota` : ''} · same session each turn${l.resumes ? '' : ' (not resumable: fresh session per turn)'}`);
+      if (f.wait) {
+        const { loop: done } = await api('GET', `/loops/${l.id}?wait=1`);
+        console.log(`→ stopped: ${done.stopReason}${done.stopDetail ? ' · ' + done.stopDetail : ''} after ${done.turn} turn(s) · runs ${done.runIds.join(', ')}`);
+      }
+      return;
+    }
+    const { run } = res;
     console.log(`run ${run.id} · ${run.spec.provider}/${run.spec.model} · ${run.status}`);
-    if (f.wait) { const { run: done } = await api('GET', `/runs/${run.id}?wait=1`); console.log(`→ ${done.status}${done.error ? ' · ' + done.error : ''}\n${done.finalText ?? ''}`); }
+    if (f.wait) {
+      const { run: done } = await api('GET', `/runs/${run.id}?wait=1`);
+      console.log(`→ ${done.status}${done.error ? ' · ' + done.error : ''}\n${done.finalText ?? ''}`);
+      if (done.status === 'done' && looksUnfinished(done.finalText)) console.log('\nThis run stopped before finishing. Re-run with --until "<done marker>" [--done-file F] to keep it going in the same session.');
+    }
     return;
   }
   if (cmd === 'runs') {
@@ -123,7 +145,37 @@ async function run() {
     }
     return;
   }
-  if (cmd === 'cancel') { console.log(await api('POST', `/runs/${sub}/cancel`, {})); return; }
+  if (cmd === 'cancel') { console.log(await api('POST', sub?.startsWith('loop-') ? `/loops/${sub}/cancel` : `/runs/${sub}/cancel`, {})); return; }
+  if (cmd === 'history') {
+    const { f } = flags(argv.slice(1));
+    const { runs } = await api('GET', `/runs/history?limit=${Number(f.limit) || 30}`);
+    const when = (t: number) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    for (const r of runs) {
+      if (f.failed && (r.status === 'done' || r.status === 'cancelled') && !r.unfinished) continue;
+      const dur = r.durationMs != null ? `${Math.round(r.durationMs / 60000)}m` : '?';
+      const why = [r.diagnosis, r.error, r.unfinished ? 'said not complete' : ''].filter(Boolean).join(' · ');
+      console.log(`${when(r.startedAt).padEnd(16)} ${r.status.padEnd(9)} ${dur.padStart(4)}  ${`${r.provider}/${r.model}`.padEnd(34)} ${r.label ?? r.id}${why ? '  — ' + short(why.replace(/\s+/g, ' '), 90) : ''}`);
+    }
+    return;
+  }
+  if (cmd === 'note') {
+    const text = argv.slice(1).join(' ').trim();
+    if (!text) { console.error('usage: farm note "what went wrong or what felt slow"'); process.exit(1); }
+    const { note } = await api('POST', '/notes', { text });
+    console.log(`✓ note #${note.id} saved`);
+    return;
+  }
+  if (cmd === 'notes') {
+    const { f } = flags(argv.slice(1));
+    const { notes } = await api('GET', `/notes?limit=${Number(f.limit) || 30}`);
+    for (const n of notes) console.log(`#${n.id}  ${new Date(n.ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}  ${n.text}`);
+    return;
+  }
+  if (cmd === 'loops') {
+    const { loops } = await api('GET', '/loops');
+    for (const l of loops) console.log(`${l.id}  ${l.state.padEnd(8)} turn ${l.turn}/${l.cond.maxTurns}  ${l.stopReason ?? ''}${l.stopDetail ? ' (' + l.stopDetail + ')' : ''}  ${l.label}`);
+    return;
+  }
 
   if (cmd === 'meeting') {
     const { pos, f } = flags(argv.slice(2));
@@ -182,6 +234,6 @@ async function run() {
     }
   }
   if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
-  console.log('usage: farm start | hooks … | run … | runs | cancel <id> | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
+  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
 }
 run();

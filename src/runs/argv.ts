@@ -3,6 +3,20 @@ import type { BuildArgv } from '../core/contracts-s2.ts';
 
 const MAX_PROMPT_BYTES = 100 * 1024;
 
+// `codex exec resume` has no --sandbox or -C: the sandbox goes through -c and the runner spawns in spec.cwd.
+function codexArgs(spec: Parameters<BuildArgv>[0], extra: string[]): string[] {
+  const effort = spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : [];
+  const writes = spec.mode === 'tools' || spec.mode === 'research';
+  // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
+  const bypass = spec.mode === 'research' && spec.sandbox ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true'] : null;
+  if (spec.resumeSessionId) {
+    return ['exec', 'resume', spec.resumeSessionId, '--json', ...extra, ...effort, '-m', spec.model,
+      ...(bypass ?? ['-c', `sandbox_mode="${writes ? 'workspace-write' : 'read-only'}"`]), '--skip-git-repo-check', spec.prompt];
+  }
+  return ['exec', '--json', ...extra, ...effort, '-m', spec.model,
+    ...(bypass ?? ['--sandbox', writes ? 'workspace-write' : 'read-only']), '--skip-git-repo-check', '-C', spec.cwd, spec.prompt];
+}
+
 /** Build a shell-free command invocation (binary path, argument array, and env) for a provider run. */
 export const buildArgv: BuildArgv = (spec, { home }) => {
   if (Buffer.byteLength(spec.prompt, 'utf8') > MAX_PROMPT_BYTES) {
@@ -28,7 +42,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         'stream-json',
         '--verbose',
         '--include-partial-messages',
-        '--no-session-persistence',
+        ...(spec.keepSession || spec.resumeSessionId ? [] : ['--no-session-persistence']),
+        ...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
       ];
       if (spec.mode === 'text') {
         args.push('--tools', '', '--strict-mcp-config');
@@ -68,6 +83,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         'stream-json',
         '--print-timeout',
         '0',
+        ...(spec.resumeSessionId ? ['--conversation', spec.resumeSessionId] : []),
       ];
       if (spec.mode === 'text') {
         args.push('--mode', 'plan');
@@ -88,6 +104,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         '--output-format',
         'stream-json',
         '--stream-partial-output',
+        ...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
       ];
       if (spec.mode === 'text' || spec.mode === 'read' || spec.mode === 'research') {
         args.push('--mode', 'ask');
@@ -105,21 +122,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
     case 'mirai': {
       return {
         cmd: path.join(home, '.local/bin/codex-mirai'),
-        args: [
-          'exec',
-          '--json',
-          ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
-          '-m',
-          spec.model,
-          // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
-          ...(spec.mode === 'research' && spec.sandbox
-            ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true']
-            : ['--sandbox', spec.mode === 'tools' || spec.mode === 'research' ? 'workspace-write' : 'read-only']),
-          '--skip-git-repo-check',
-          '-C',
-          spec.cwd,
-          spec.prompt,
-        ],
+        args: codexArgs(spec, []),
         env,
       };
     }
@@ -133,23 +136,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       env.CODEX_HOME = spec.codexHome || path.join(home, '.codex');
       return {
         cmd: codexBin,
-        args: [
-          'exec',
-          '--json',
-          '-c',
-          'model_provider="openai"',
-          ...(spec.effort ? ['-c', `model_reasoning_effort=${spec.effort === 'max' ? 'xhigh' : spec.effort}`] : []),
-          '-m',
-          spec.model,
-          // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
-          ...(spec.mode === 'research' && spec.sandbox
-            ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true']
-            : ['--sandbox', spec.mode === 'tools' || spec.mode === 'research' ? 'workspace-write' : 'read-only']),
-          '--skip-git-repo-check',
-          '-C',
-          spec.cwd,
-          spec.prompt,
-        ],
+        args: codexArgs(spec, ['-c', 'model_provider="openai"']),
         env,
       };
     }

@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { flog } from '../logging/farm-log.ts';
 import { join } from 'node:path';
 import type {
   CreateMeetingEngine,
@@ -328,7 +329,7 @@ function mirrorFacts(row: MeetingRow, messages: MeetingMessage[]): void {
     mkdirSync(dir, { recursive: true });
     const lines = factsFromMessages(messages).map(f => `## ${f.id} — ${f.author} — ${new Date(f.timestamp).toISOString()}\n\n${f.text}\n\n${f.command ? `Command: ${f.command}\n\n` : ''}Result: ${f.result}\n${f.files?.length ? `\nFiles: ${f.files.join(', ')}\n` : ''}`);
     writeFileSync(join(dir, 'facts.md'), '# Facts\n\n' + lines.join('\n'));
-  } catch (err) { console.warn(`[meeting ${row.id}] could not mirror facts: ${String(err)}`); }
+  } catch (err) { flog('warn', 'meeting.facts', `[meeting ${row.id}] could not mirror facts: ${String(err)}`, { meetingId: row.id }); }
 }
 
 function snapshotFromRow(row: MeetingRow, messages: MeetingMessage[], inFlight: number): MeetingSnapshot {

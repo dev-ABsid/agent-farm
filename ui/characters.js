@@ -19,35 +19,46 @@ function shade(hex, t) {
   return "#" + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
 }
 
-/* ---------------- 12 worker species ---------------- */
+/* ---------------- 8 worker species ----------------
+ * Lantern and Jelly are the originals. The other six each get their own silhouette (tall, wide, spiky, hollow,
+ * one-sided) so they tell apart as solid shapes, and share the Lantern's lit look: gradient body, rim light, glow. */
+const G = c => `url(#wg${c.slice(1)})`;
+const lit = (p, c, l) => `<path d="${p}" fill="none" stroke="${c}" stroke-width="7" opacity=".2"/><path d="${p}" fill="${G(c)}"/><path d="${p}" fill="none" stroke="${l}" stroke-width="1.4" stroke-opacity=".6" stroke-linejoin="round"/>`;
+const shine = (x1, y1, cx, cy, x2, y2) => `<path d="M${x1} ${y1} Q${cx} ${cy} ${x2} ${y2}" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".55"/>`;
 const SPECIES = {
   lantern: { name: "Lantern", desc: "Pocket lantern (Codex design, neon)", lantern: true, top: 10, face: [40, 38, 1.4] },
-  blob: { name: "Blob", desc: "Squishy jelly drop", top: 10, face: [40, 46, 1],
-    draw: (c, d) => `<path d="M40 14 C54 14 65 31 65 47 C65 61 55 68 40 68 C25 68 15 61 15 47 C15 31 26 14 40 14Z" fill="${c}"/><path d="M37 15 C37 9 41 6 44 8 C42 10 42 12 42 15Z" fill="${c}"/><path d="M18 54 C22 64 32 67 40 67 C50 67 60 63 63 54 C58 62 50 64 40 64 C30 64 22 61 18 54Z" fill="${d}" opacity=".5"/><ellipse cx="28" cy="30" rx="4.5" ry="7.5" fill="#fff" opacity=".35" transform="rotate(28 28 30)"/>` },
   jelly: { name: "Jelly", desc: "Drifting jellyfish", top: 13, face: [40, 31, 1],
     draw: (c, d, l) => `<g class="tent" stroke="${c}" stroke-width="3.2" fill="none" stroke-linecap="round"><path d="M26 42 q-3 7 0 13 q3 6 -1 12"/><path d="M35 44 q-3 7 0 13 q3 6 0 11"/><path d="M45 44 q3 7 0 13 q-3 6 0 11"/><path d="M54 42 q3 7 0 13 q-3 6 1 12"/></g><path d="M17 40 C17 22 27 13 40 13 C53 13 63 22 63 40 C59 44 55 40 51 44 C47 40 44 45 40 44 C36 45 33 40 29 44 C25 40 21 44 17 40Z" fill="${c}"/><path d="M21 36 C22 26 30 19 39 17.5" stroke="#fff" stroke-width="2" fill="none" opacity=".35" stroke-linecap="round"/><g fill="${l}" opacity=".7"><circle cx="31" cy="22" r="1.6"/><circle cx="53" cy="26" r="1.3"/><circle cx="47" cy="19" r="1"/></g>` },
-  wisp: { name: "Wisp", desc: "Little spirit, curly tail", top: 14, face: [40, 37, 1],
-    draw: (c, d, l) => `<path d="M40 16 C52 16 60 26 60 37 C60 49 53 55 47 59 C43 62 44 67 51 70 C40 73 30 69 27 61 C21 56 20 47 20 37 C20 26 28 16 40 16Z" fill="${c}"/><path d="M47 59 C43 62 44 67 51 70 C44 70 39 66 40 61Z" fill="${d}" opacity=".45"/><ellipse cx="30" cy="27" rx="4" ry="6.5" fill="#fff" opacity=".35" transform="rotate(30 30 27)"/><circle class="mote" cx="13" cy="50" r="1.7" fill="${l}"/><circle class="mote m2" cx="66" cy="60" r="1.3" fill="${l}"/>` },
+  axolotl: { name: "Axolotl", desc: "Smiley axolotl with frilly gills", lit: true, top: 14, face: [40, 41, 1.15],
+    draw: (c, d, l) => { const fr = (x1, y1, qx, qy, x2, y2) => `<path d="M${x1} ${y1} Q${qx} ${qy} ${x2} ${y2}" stroke="${l}" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="${x2}" cy="${y2}" r="3.3" fill="#ff9fb5"/>`;
+      return `<g class="gl">${fr(25, 29, 18, 21, 13, 15)}${fr(21, 35, 13, 30, 6, 28)}${fr(19, 42, 12, 41, 6, 42)}</g><g class="gl r">${fr(55, 29, 62, 21, 67, 15)}${fr(59, 35, 67, 30, 74, 28)}${fr(61, 42, 68, 41, 74, 42)}</g><path d="M52 61 Q66 62 70 54 Q70 66 54 67Z" fill="${d}"/><ellipse cx="40" cy="61" rx="13" ry="8" fill="${d}"/><ellipse cx="31" cy="64" rx="3.5" ry="2.5" fill="${l}"/><ellipse cx="49" cy="64" rx="3.5" ry="2.5" fill="${l}"/>${lit("M40 23 C56 23 63 32 63 41 C63 52 53 58 40 58 C27 58 17 52 17 41 C17 32 24 23 40 23Z", c, l)}${shine(23, 37, 25, 30, 32, 27)}`; } },
+  bunny: { name: "Bunny", desc: "Bunny with one floppy ear", lit: true, top: 8, face: [40, 50, 1.1],
+    draw: (c, d, l) => `${lit("M30 35 C24 22 24 6 29 3 C34 1 37 16 37 33Z", c, l)}<path d="M30.5 29 C27.5 20 28 10 30 7.5 C32 10 34 20 34 30Z" fill="#ff9fb5" opacity=".6"/>${lit("M44 33 C45 18 50 10 56 10 C63 10 68 16 66 22 C64 26 58 22 56 24 C52 27 51 33 50 35Z", c, l)}<path d="M48 30 C49 21 52 15 57 14 C61 14 63 17 62 19" fill="none" stroke="#ff9fb5" stroke-width="3" stroke-linecap="round" opacity=".6"/><ellipse cx="29" cy="67" rx="7" ry="3.5" fill="${d}"/><ellipse cx="51" cy="67" rx="7" ry="3.5" fill="${d}"/>${lit("M40 30 C54 30 62 41 62 52 C62 62 53 68 40 68 C27 68 18 62 18 52 C18 41 26 30 40 30Z", c, l)}${shine(24, 45, 25, 38, 31, 35)}` },
+  crab: { name: "Crab", desc: "Sideways crab, claws up", lit: true, top: 12, face: [40, 48, 1.05],
+    draw: (c, d, l) => `<g stroke="${d}" stroke-width="3" stroke-linecap="round" fill="none"><path d="M20 56 L11 62 L9 68 M25 59 L19 67 M60 56 L69 62 L71 68 M55 59 L61 67"/></g><path d="M21 46 Q12 42 12 33 M59 46 Q68 42 68 33" stroke="${d}" stroke-width="4" fill="none" stroke-linecap="round"/><g class="clw">${lit("M12 34 C3 34 1 22 7 16 L10 23 L14 14 C21 18 20 34 12 34Z", c, l)}</g><g class="clw c2">${lit("M68 34 C77 34 79 22 73 16 L70 23 L66 14 C59 18 60 34 68 34Z", c, l)}</g>${lit("M40 33 C58 33 67 41 67 49 C67 58 56 63 40 63 C24 63 13 58 13 49 C13 41 22 33 40 33Z", c, l)}${shine(21, 43, 25, 37, 32, 36)}` },
+  snail: { name: "Snail", desc: "Slow and steady, spiral shell", lit: true, top: 17, face: [23, 47, .85],
+    draw: (c, d, l) => `<g stroke="${l}" stroke-width="2.2" stroke-linecap="round" fill="none"><path d="M18 35 Q15 28 13 22 M28 35 Q30 28 32 22"/></g><circle cx="13" cy="21" r="2.6" fill="${l}"/><circle cx="32" cy="21" r="2.6" fill="${l}"/><path d="M12 63 Q11 33 23 33 Q35 33 35 50 L64 56 Q73 58 73 63 Q73 67 65 67 H17 Q12 67 12 63Z" fill="${l}"/>${lit("M33 40 A19 19 0 1 1 71 40 A19 19 0 1 1 33 40Z", c, l)}<path d="M52 40 m0 -3 a3 3 0 1 1 -3 3 a6 6 0 0 1 6 -6 a9 9 0 0 1 9 9 a12 12 0 0 1 -12 12 a15 15 0 0 1 -15 -15" fill="none" stroke="${d}" stroke-width="2.6" stroke-linecap="round" opacity=".7"/>${shine(40, 31, 43, 25, 50, 23)}` },
+  mug: { name: "Mug", desc: "Coffee mug, always steaming", lit: true, top: 6, face: [37, 47, 1.05],
+    draw: (c, d, l) => `<g class="smoke" fill="none" stroke="#e8ecff" stroke-width="2.2" stroke-linecap="round" opacity=".55"><path d="M31 20 q-3 -4 0 -8 q3 -4 0 -8"/><path d="M43 20 q-3 -4 0 -8 q3 -4 0 -8"/></g><path d="M53 35 H58 Q67 35 67 45.5 Q67 56 58 56 H53" fill="none" stroke="${d}" stroke-width="6" stroke-linecap="round"/>${lit("M19 27 H55 V58 Q55 67 46 67 H28 Q19 67 19 58Z", c, l)}<ellipse cx="37" cy="27" rx="18" ry="4.5" fill="${l}"/><ellipse cx="37" cy="27.6" rx="15" ry="3" fill="#3a2418"/><path d="M24 35 V58" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".35"/>` },
+  cloud: { name: "Cloud", desc: "Puffy rain cloud", lit: true, top: 16, face: [40, 45, 1.1],
+    draw: (c, d, l) => `<g fill="#8fd6ff"><path class="drop" d="M27 62 q3 5 0 7 q-3 -2 0 -7z"/><path class="drop d2" d="M42 64 q3 5 0 7 q-3 -2 0 -7z"/><path class="drop d3" d="M56 61 q3 5 0 7 q-3 -2 0 -7z"/></g>${lit("M17 59 Q6 59 6 49 Q6 39 17 39 Q19 27 31 27 Q37 16 50 20 Q61 22 63 33 Q75 34 75 46 Q75 59 63 59Z", c, l)}${shine(12, 47, 13, 42, 18, 41)}${shine(35, 27, 39, 22, 46, 22)}` },
+};
+const SPECIES_IDS = Object.keys(SPECIES);
+/* Old round species, now only the bodies of the six themed bosses. */
+const BOSS_BASES = {
+  blob: { name: "Blob", desc: "Squishy jelly drop", top: 10, face: [40, 46, 1],
+    draw: (c, d) => `<path d="M40 14 C54 14 65 31 65 47 C65 61 55 68 40 68 C25 68 15 61 15 47 C15 31 26 14 40 14Z" fill="${c}"/><path d="M37 15 C37 9 41 6 44 8 C42 10 42 12 42 15Z" fill="${c}"/><path d="M18 54 C22 64 32 67 40 67 C50 67 60 63 63 54 C58 62 50 64 40 64 C30 64 22 61 18 54Z" fill="${d}" opacity=".5"/><ellipse cx="28" cy="30" rx="4.5" ry="7.5" fill="#fff" opacity=".35" transform="rotate(28 28 30)"/>` },
   bot: { name: "Bot", desc: "Hover-bot, screen face", top: 16, face: [40, 38, .95], screen: true,
     draw: (c, d, l, o = {}) => `${o.noAntenna ? "" : `<path d="M40 18 V11" stroke="${d}" stroke-width="2"/><circle class="ant" cx="40" cy="9" r="3" fill="${l}"/>`}<rect x="11" y="30" width="6" height="14" rx="2.5" fill="${d}"/><rect x="63" y="30" width="6" height="14" rx="2.5" fill="${d}"/><rect x="15" y="18" width="50" height="42" rx="11" fill="${c}"/><rect x="21" y="24" width="38" height="28" rx="7" fill="#12162e"/><rect x="24" y="26.5" width="10" height="3" rx="1.5" fill="#fff" opacity=".14"/><path d="M34 60 h12 l-2 4 h-8z" fill="${d}"/><ellipse class="jet" cx="40" cy="67" rx="3" ry="4" fill="#ffcf5a"/>` },
   orb: { name: "Orb", desc: "Tiny ringed planet", top: 17, face: [40, 37, .95],
     draw: (c, d, l, o = {}) => { const r = o.ring || l; return `<ellipse cx="40" cy="41" rx="31" ry="8" transform="rotate(-14 40 41)" fill="none" stroke="${r}" stroke-width="3" opacity=".4"/><circle cx="40" cy="40" r="21" fill="${c}"/><path d="M22 48 A21 21 0 0 0 58 48 A24 18 0 0 1 22 48Z" fill="${d}" opacity=".35"/><ellipse cx="32" cy="30" rx="5" ry="7" fill="#fff" opacity=".3" transform="rotate(35 32 30)"/><path d="M9.9 48.5 A31 8 -14 0 0 70.1 33.5" fill="none" stroke="${r}" stroke-width="3" stroke-linecap="round"/>`; } },
-  kitty: { name: "Kitty", desc: "Round cat head", top: 12, face: [40, 42, 1],
-    draw: (c, d) => `<path d="M17 34 L19 11 L36 24 Z" fill="${c}" stroke="${c}" stroke-width="3" stroke-linejoin="round"/><path d="M63 34 L61 11 L44 24 Z" fill="${c}" stroke="${c}" stroke-width="3" stroke-linejoin="round"/><path d="M21 28 L22 16 L31 23Z" fill="#ff9fb5" opacity=".7"/><path d="M59 28 L58 16 L49 23Z" fill="#ff9fb5" opacity=".7"/><ellipse cx="40" cy="43" rx="25" ry="22" fill="${c}"/><ellipse cx="30" cy="32" rx="4" ry="6" fill="#fff" opacity=".3" transform="rotate(35 30 32)"/><g stroke="${d}" stroke-width="1.1" stroke-linecap="round" opacity=".8"><path d="M21 47 L10 45 M21 50 L10 52 M59 47 L70 45 M59 50 L70 52"/></g><path d="M38.6 45.4 h2.8 l-1.4 1.5z" fill="#ff7a93"/>` },
-  spark: { name: "Spark", desc: "Four-point twinkle", top: 9, face: [40, 40, .9],
-    draw: (c, d, l) => `<path d="M40 11 Q45 33 69 40 Q45 47 40 69 Q35 47 11 40 Q35 33 40 11Z" fill="${c}" stroke="${c}" stroke-width="7" stroke-linejoin="round"/><path d="M41 18 Q44 32 55 36" fill="none" stroke="#fff" stroke-width="2" opacity=".35" stroke-linecap="round"/><circle class="mote" cx="14" cy="17" r="1.7" fill="${l}"/><circle class="mote m2" cx="66" cy="65" r="1.4" fill="${l}"/>` },
-  shroom: { name: "Shroom", desc: "Spotty mushroom cap", top: 11, face: [40, 54, .9],
-    draw: c => `<path d="M22 42 C22 60 30 67 40 67 C50 67 58 60 58 42 Z" fill="#fff1dc"/><path d="M11 41 C11 21 25 12 40 12 C55 12 69 21 69 41 C69 46 64 47 59 45 C50 42 30 42 21 45 C16 47 11 46 11 41Z" fill="${c}"/><g fill="#fff" opacity=".85"><circle cx="27" cy="25" r="4.5"/><circle cx="45" cy="19" r="5"/><circle cx="58" cy="32" r="3.5"/><circle cx="19" cy="36" r="2.6"/><circle cx="40" cy="33" r="2.6"/></g>` },
-  cube: { name: "Cube", desc: "Chunky voxel block", top: 12, face: [37, 42, 1], pixel: true,
-    draw: (c, d, l) => `<path d="M17 23 L28 12 L68 12 L57 23Z" fill="${l}"/><path d="M57 23 L68 12 L68 52 L57 63Z" fill="${d}"/><rect x="17" y="23" width="40" height="40" rx="2" fill="${c}"/><rect x="20" y="26" width="7" height="3" fill="#fff" opacity=".35"/>` },
   flame: { name: "Flame", desc: "Friendly little fire", top: 8, face: [40, 50, .9],
     draw: (c, d, l) => `<path class="flick" d="M40 8 C47 20 61 27 61 46 C61 60 51 68 40 68 C29 68 19 60 19 46 C19 36 25 29 30 23 C31 31 34 34 37 34 C35 24 37 16 40 8Z" fill="${c}"/><path d="M40 30 C44 38 53 42 53 52 C53 61 47 65 40 65 C33 65 27 61 27 52 C27 46 31 42 34 38 C36 42 38 42 40 30Z" fill="${l}" opacity=".55"/>` },
-  bulb: { name: "Bulb", desc: "Firefly lantern with wings", top: 14, face: [40, 36, 1],
-    draw: (c, d, l) => `<ellipse class="wing" cx="19" cy="30" rx="9" ry="5" fill="#fff" opacity=".35" transform="rotate(-25 19 30)"/><ellipse class="wing w2" cx="61" cy="30" rx="9" ry="5" fill="#fff" opacity=".35" transform="rotate(25 61 30)"/><circle cx="40" cy="37" r="27" fill="${c}" opacity=".13"/><path d="M40 14 C53 14 60 24 60 35 C60 44 54 49 51 55 L29 55 C26 49 20 44 20 35 C20 24 27 14 40 14Z" fill="${l}"/><path d="M40 14 C53 14 60 24 60 35 C60 44 54 49 51 55 L29 55 C26 49 20 44 20 35 C20 24 27 14 40 14Z" fill="${c}" opacity=".6"/><rect x="29" y="55" width="22" height="4" rx="1.5" fill="${d}"/><rect x="30.5" y="59.5" width="19" height="3.5" rx="1.5" fill="${shade(d, -.2)}"/><path d="M34 63 h12 l-3 4 h-6z" fill="${d}"/><ellipse cx="31" cy="25" rx="3.5" ry="6" fill="#fff" opacity=".45" transform="rotate(30 31 25)"/>` },
-  saucer: { name: "Saucer", desc: "Pocket UFO", top: 19, face: [40, 32, .85],
-    draw: (c, d, l) => `<path class="beam" d="M31 50 L22 76 L58 76 L49 50Z" fill="${l}" opacity=".13"/><path d="M24 41 C24 27 31 19 40 19 C49 19 56 27 56 41Z" fill="#d8efff" opacity=".7"/><path d="M27 33 C28 26 32 22 37 21" stroke="#fff" stroke-width="2" fill="none" opacity=".7" stroke-linecap="round"/><ellipse cx="40" cy="45" rx="30" ry="9" fill="${c}"/><ellipse cx="40" cy="43" rx="30" ry="6" fill="${l}" opacity=".35"/><ellipse cx="40" cy="48" rx="22" ry="4" fill="${d}" opacity=".4"/><g class="lights"><circle cx="17" cy="46" r="2" fill="#ffcf5a"/><circle cx="29" cy="50" r="2" fill="#ffe9a8"/><circle cx="51" cy="50" r="2" fill="#ffcf5a"/><circle cx="63" cy="46" r="2" fill="#ffe9a8"/></g>` },
+  cube: { name: "Cube", desc: "Chunky voxel block", top: 12, face: [37, 42, 1], pixel: true,
+    draw: (c, d, l) => `<path d="M17 23 L28 12 L68 12 L57 23Z" fill="${l}"/><path d="M57 23 L68 12 L68 52 L57 63Z" fill="${d}"/><rect x="17" y="23" width="40" height="40" rx="2" fill="${c}"/><rect x="20" y="26" width="7" height="3" fill="#fff" opacity=".35"/>` },
+  shroom: { name: "Shroom", desc: "Spotty mushroom cap", top: 11, face: [40, 54, .9],
+    draw: c => `<path d="M22 42 C22 60 30 67 40 67 C50 67 58 60 58 42 Z" fill="#fff1dc"/><path d="M11 41 C11 21 25 12 40 12 C55 12 69 21 69 41 C69 46 64 47 59 45 C50 42 30 42 21 45 C16 47 11 46 11 41Z" fill="${c}"/><g fill="#fff" opacity=".85"><circle cx="27" cy="25" r="4.5"/><circle cx="45" cy="19" r="5"/><circle cx="58" cy="32" r="3.5"/><circle cx="19" cy="36" r="2.6"/><circle cx="40" cy="33" r="2.6"/></g>` },
 };
-const SPECIES_IDS = Object.keys(SPECIES);
 
 /* ---------------- faces ---------------- */
 function face(st, cx, cy, k, ink, sp, o = {}) {
@@ -229,7 +240,8 @@ function workerSVG(id, st, o = {}) {
   const ink = sp.screen ? l : INK;
   const dur = (3 + (h % 20) / 10).toFixed(2), del = -((h >>> 5) % 30) / 10;
   const s = `<g class="flt" style="animation-duration:${dur}s;animation-delay:${del}s"><g class="body">${sp.draw(c, d, l, {})}${face(st, fx, fy, fk, ink, sp)}${o.role ? gear(o.role, sp, c, d, l) : ""}</g>${extras(st, sp.top, l)}</g>`;
-  return `<svg viewBox="0 0 80 80" class="ch s-${st} sp-${key}" aria-hidden="true">${s}</svg>`;
+  const defs = sp.lit ? `<defs><linearGradient id="wg${c.slice(1)}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${l}"/><stop offset=".45" stop-color="${c}"/><stop offset="1" stop-color="${d}"/></linearGradient></defs>` : "";
+  return `<svg viewBox="0 0 80 80" class="ch s-${st} sp-${key}" aria-hidden="true">${defs}${s}</svg>`;
 }
 
 /* ---------------- 6 boss concepts ---------------- */
@@ -272,7 +284,7 @@ const BOSS_IDS = Object.keys(BOSSES);
 function bossSVG(id, st, o = {}) {
   const B = BOSSES[o.kind] || BOSSES[BOSS_IDS[hash(id) % BOSS_IDS.length]];
   if (B.lantern != null) return lanternSVG(id, st, { boss: true, kind: B.lantern, color: o.color || GOLD });
-  const sp = SPECIES[B.base];
+  const sp = BOSS_BASES[B.base];
   const c = o.color || GOLD, d = shade(c, -.38), l = shade(c, .5);
   const [fx, fy, fk] = sp.face;
   const ink = sp.screen ? l : INK;
@@ -310,6 +322,10 @@ const CSS = `
 .ch .wick{animation:afPulse 1.8s ease-in-out infinite}
 .ch .cursor{animation:afPulse .9s steps(2) infinite}
 .ch .gem{transform-box:fill-box;transform-origin:center;animation:afPulse 2.4s ease-in-out infinite}
+.ch .clw{transform-box:fill-box;transform-origin:50% 100%;animation:afSway 1.1s ease-in-out infinite alternate}.ch .clw.c2{animation-delay:-.55s}
+.ch .gl{transform-box:fill-box;transform-origin:100% 50%;animation:afGill 1.6s ease-in-out infinite alternate}.ch .gl.r{transform-origin:0 50%;animation-name:afGillR}
+.ch .drop{animation:afSweat 1.4s ease-in infinite}.ch .d2{animation-delay:.45s}.ch .d3{animation-delay:.9s}
+@keyframes afGill{to{transform:rotate(-7deg)}}@keyframes afGillR{to{transform:rotate(7deg)}}
 @keyframes afFloat{50%{transform:translateY(-3.5px)}}
 @keyframes afBob{50%{transform:translateY(-2px)}}
 @keyframes afBlink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
