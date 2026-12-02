@@ -1,4 +1,5 @@
 // JSON API under /api/* (owned by the boss). Used by the UI and the `farm` CLI.
+import type { Loops } from './runs/loop.ts';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve, basename } from 'node:path';
@@ -31,6 +32,7 @@ export interface ApiDeps {
   onMeetingCreated: (cfg: MeetingConfig) => void;
   isEnabled: (accountId: string) => boolean;
   setAccountEnabled: (id: string, enabled: boolean) => Promise<AccountRecord | null>;
+  loops?: Loops;
 }
 
 const readCapped = (file: string, cap: number) => {
@@ -107,6 +109,19 @@ export function createApi(d: ApiDeps) {
           label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),
           ...(b.room ? { room: String(b.room) } : {}), ...(b.bossKey ? { bossKey: String(b.bossKey) } : {}),
         };
+        const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
+        if (wantsLoop) {
+          if (!d.loops) return bad('loops are not available', 501);
+          const maxTurns = b.maxTurns === undefined ? 8 : Number(b.maxTurns);
+          const stopAtQuota = b.stopAtQuota === undefined ? undefined : Number(b.stopAtQuota);
+          if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 100) return bad('maxTurns must be 1–100');
+          if (stopAtQuota !== undefined && !(stopAtQuota > 0 && stopAtQuota <= 100)) return bad('stopAtQuota must be 1–100');
+          return ok({ loop: d.loops.start(spec, {
+            ...(b.until ? { until: String(b.until) } : {}), ...(b.doneFile ? { doneFile: String(b.doneFile) } : {}),
+            ...(b.doneCmd ? { doneCmd: String(b.doneCmd) } : {}), maxTurns, ...(stopAtQuota !== undefined ? { stopAtQuota } : {}),
+            allowFallback: b.allowFallback === true,
+          }) });
+        }
         try {
           return ok({ run: d.runner.start(spec) });
         } catch (err) {
@@ -122,6 +137,15 @@ export function createApi(d: ApiDeps) {
       if (!run) return bad('run not found', 404);
       if (method === 'GET' && seg.length === 2) return ok({ run: query.wait ? await d.runner.wait(run.id) : run });
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.runner.cancel(run.id) });
+    }
+
+    // ───── loops ─────
+    if (seg[0] === 'loops' && d.loops) {
+      if (method === 'GET' && seg.length === 1) return ok({ loops: d.loops.list() });
+      const loop = d.loops.get(seg[1] ?? '');
+      if (!loop) return bad('loop not found', 404);
+      if (method === 'GET' && seg.length === 2) return ok({ loop: query.wait ? await d.loops.wait(loop.id) : loop });
+      if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.loops.cancel(loop.id) });
     }
 
     // ───── meetings ─────

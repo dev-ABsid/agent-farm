@@ -19,9 +19,11 @@ import { fetchCursorPlan, fetchCursorUsage, cursorQuota } from './usage/cursor.t
 import { fetchMiraiUsage, miraiReading } from './usage/mirai.ts';
 import { fetchMuseUsage, museReading } from './usage/muse.ts';
 import { fetchCodexUsage } from './usage/codex.ts';
+import { fetchCodexLive, resolveCodexBin } from './usage/codex-live.ts';
 import { createRunner } from './runs/runner.ts';
 import { buildArgv } from './runs/argv.ts';
 import { runToAgent, runAgentKey } from './runs/city.ts';
+import { createLoops, loopTask, looksUnfinished } from './runs/loop.ts';
 import { resolveSeats } from './runs/seats.ts';
 import { createMeetingEngine } from './meeting/engine.ts';
 import { prompts } from './meeting/prompts.ts';
@@ -144,7 +146,8 @@ export async function main() {
               if (guard) console.warn(`[usage] WARNING: ${join(home, 'config.toml')} mentions Mirai — GPT account ${x.id} must not route to Mirai`);
               // codex:<name> profiles are read by clausona (→ gpt:<name>, merged below); ~/.codex is not a clausona profile
               const cl = (await clausonaP).find((a) => a.id === x.id);
-              const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : fetchCodexUsage(home, Date.now());
+              const live = cl?.quota && cl.quota.state !== 'unknown' ? null : guard ? null : await fetchCodexLive(resolveCodexBin(x.command), home);
+              const quota = cl?.quota && cl.quota.state !== 'unknown' ? cl.quota : live ?? fetchCodexUsage(home, Date.now());
               return [x.id, { quota, note: guard ? MIRAI_NOTE : undefined }];
             }
             if (x.provider === 'muse') return [x.id, museReading(await fetchMuseUsage(x.usageAction ?? ''), Date.now())];
@@ -206,10 +209,30 @@ export async function main() {
     },
   });
   const meteredRuns = new Set<string>();   // each run's tokens are metered exactly once
+  const quotaUsed = (accountId: string): number | null => {
+    const q = store.snapshot().accounts.find((a) => a.id === accountId)?.quota;
+    const pcts = [q?.session, q?.weekly, ...(Array.isArray(q?.scoped) ? q.scoped : [])].map((w) => w?.usedPercent).filter((n): n is number => typeof n === 'number');
+    return pcts.length ? Math.max(...pcts) : null;
+  };
+  const loops = createLoops({
+    runner, quotaUsed, refreshQuota: () => usage(true),
+    onChange: (loop, runId) => {
+      console.log(`[loop ${loop.id}] ${loopTask(loop)}`);
+      const prev = runId ? store.getAgent(runAgentKey(runId)) : undefined;
+      if (prev) publish(store.commitAgent({ ...prev, task: loopTask(loop), lastEventAt: Date.now(),
+        ...(loop.state === 'stopped' ? { lastTool: { name: 'loop', summary: `■ ${loop.stopReason}${loop.stopDetail ? ' · ' + loop.stopDetail : ''}` } } : {}) }));
+    },
+  });
   runner.onUpdate((run, u) => {
     if (run.id.startsWith('mtg-') && run.spec.room !== 'lab') return;   // meeting chat turns live in the meeting room; testers show in the Testing Lab
     const now = Date.now();
     const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
+    const loop = run.spec.loop ? loops.forRun(run.id) : undefined;
+    if (next && loop) next.task = loopTask(loop);
+    if (next && !run.spec.loop && u.kind === 'result' && looksUnfinished(run.finalText)) {
+      next.lastTool = { name: 'loop', summary: 'stopped before finishing · re-run with --until to keep it going' };
+      console.log(`[run ${run.id}] ended saying it is not complete; re-run with --until "<marker>" to keep it going in the same session`);
+    }
     if (next) publish(store.commitAgent(next));
     // Meeting runs (testers included) are metered once, by the turn runner's onFinished.
     if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running' && !run.id.startsWith('mtg-') && !meteredRuns.has(run.id)) {
@@ -267,7 +290,7 @@ export async function main() {
 
   const api = createApi({
     runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
-    isEnabled, setAccountEnabled,
+    isEnabled, setAccountEnabled, loops,
     onMeetingCreated: (cfg) => {
       meetingCwds.set(cfg.testCwd, cfg);
       publish(store.commitMessage('meeting.created', { meetingId: cfg.id, title: cfg.title, participants: cfg.participants, testers: cfg.testers }));

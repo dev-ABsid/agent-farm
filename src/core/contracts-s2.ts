@@ -42,6 +42,9 @@ export interface RunSpec {
   retry?: RunRetrySpec;              // default max 1, no fallback
   label?: string;                    // display name in the city
   bossKey?: string; room?: string;   // city placement (passed through, not interpreted by the runner)
+  keepSession?: boolean;             // claude: keep the session on disk so a later turn can resume it
+  resumeSessionId?: string;          // continue this provider session instead of starting a new one
+  loop?: { id: string; turn: number; maxTurns: number };   // set by the "until done" loop (passed through)
 }
 
 /** Normalized streaming update, provider-independent. */

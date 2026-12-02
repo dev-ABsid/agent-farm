@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restart farmd only when no `farm run` or meeting is active (they live in its memory). --force skips the check.
+# Restart farmd only when no `farm run`, until-done loop or meeting is active (they live in its memory). --force skips the check.
 set -u
 PORT="${FARM_PORT:-4800}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -8,8 +8,9 @@ NODE="$(grep -oE '"/[^"]*/bin/node"' "$HOME/.local/bin/farm" | tr -d '"' | head 
 if [ "${1:-}" != "--force" ] && curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/state"; then
   busy="$(curl -s "http://127.0.0.1:$PORT/api/runs" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).runs.filter(r=>r.status==="running").length)}catch{console.log(0)}})')"
   mtg="$(curl -s "http://127.0.0.1:$PORT/api/meetings" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).meetings.filter(m=>m&&!["wrapped","finalized","ended"].includes(m.state)).length)}catch{console.log(0)}})')"
-  if [ "$busy" != "0" ] || [ "$mtg" != "0" ]; then
-    echo "not restarting: $busy run(s) and $mtg meeting(s) are active and would be lost. Wait, or pass --force." >&2
+  loops="$(curl -s "http://127.0.0.1:$PORT/api/loops" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).loops.filter(l=>l.state!=="stopped").length)}catch{console.log(0)}})')"
+  if [ "$busy" != "0" ] || [ "$mtg" != "0" ] || [ "$loops" != "0" ]; then
+    echo "not restarting: $busy run(s), $mtg meeting(s) and $loops until-done loop(s) are active and would be lost. Wait, or pass --force." >&2
     exit 1
   fi
 fi

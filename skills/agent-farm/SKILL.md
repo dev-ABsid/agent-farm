@@ -32,8 +32,22 @@ $S/ensure-farmd.sh                         # reuse :4800 or start it detached (l
 farm run --seat sonnet-ir --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--label X] [--wait]
 farm run --provider claude --account claude:ir --model claude-sonnet-5-5 --prompt "…" --wait
 farm run --provider gpt --account gpt:default --model gpt-6.1-terra --prompt "…" --mode text --wait
-farm runs        ·   farm cancel <runId>
+farm runs   ·   farm loops   ·   farm cancel <runId | loopId>
 ```
+
+- **Long jobs: keep going until done.** GPT models often end a turn early and say "not complete". Add a done
+  condition and the farm sends "continue, you are not done" into the **same session** (`codex exec resume`,
+  `claude --resume`, agy `--conversation`, cursor `--resume`) until it is met:
+  ```bash
+  farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" --done-file PHASEB_NOTES.md \
+           --max-turns 12 --stop-at-quota 65 --timeoutMs 3600000 --wait
+  ```
+  Done = `--until` text in `--done-file` (or in the final message without a file), and/or `--done-cmd "npm test"`
+  exits 0. `--max-turns` defaults to 8. `--stop-at-quota N` stops when the account's 5h or weekly use reaches N%,
+  checked before each turn and every 2 minutes during one. The loop never switches account unless
+  `--allow-fallback`. Each turn still has the normal `--timeoutMs` (10 min default); a timed-out turn is continued.
+  The board shows "turn 3/12 · waiting for … · quota %" and the stop reason (done / quota / turn-limit / error /
+  cancelled). Don't write your own restart loops for this.
 
 - **Seats** (`curl -s localhost:4800/api/seats`) include:
 
