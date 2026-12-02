@@ -7,6 +7,8 @@
 //   farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" [--done-file NOTES.md] [--done-cmd "npm test"] [--max-turns 12] [--stop-at-quota 65] [--allow-fallback] [--wait]
 //   farm run --provider cursor --model deepseek-v41-flash-1017-low --prompt "…"
 //   farm runs                                    list runs        · farm cancel <runId>
+//   farm history [--limit N] [--failed]          finished runs, kept across restarts
+//   farm note "what went wrong"                  save a friction note · farm notes [--limit N]
 //
 //   farm meeting start <config.json>             create + start (prints the id)
 //   farm meeting watch <id> [--after N] [--timeout S]   block until the next digest (checkpoint/hold/limit/test/final)
@@ -144,6 +146,31 @@ async function run() {
     return;
   }
   if (cmd === 'cancel') { console.log(await api('POST', sub?.startsWith('loop-') ? `/loops/${sub}/cancel` : `/runs/${sub}/cancel`, {})); return; }
+  if (cmd === 'history') {
+    const { f } = flags(argv.slice(1));
+    const { runs } = await api('GET', `/runs/history?limit=${Number(f.limit) || 30}`);
+    const when = (t: number) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    for (const r of runs) {
+      if (f.failed && (r.status === 'done' || r.status === 'cancelled') && !r.unfinished) continue;
+      const dur = r.durationMs != null ? `${Math.round(r.durationMs / 60000)}m` : '?';
+      const why = [r.diagnosis, r.error, r.unfinished ? 'said not complete' : ''].filter(Boolean).join(' · ');
+      console.log(`${when(r.startedAt).padEnd(16)} ${r.status.padEnd(9)} ${dur.padStart(4)}  ${`${r.provider}/${r.model}`.padEnd(34)} ${r.label ?? r.id}${why ? '  — ' + short(why.replace(/\s+/g, ' '), 90) : ''}`);
+    }
+    return;
+  }
+  if (cmd === 'note') {
+    const text = argv.slice(1).join(' ').trim();
+    if (!text) { console.error('usage: farm note "what went wrong or what felt slow"'); process.exit(1); }
+    const { note } = await api('POST', '/notes', { text });
+    console.log(`✓ note #${note.id} saved`);
+    return;
+  }
+  if (cmd === 'notes') {
+    const { f } = flags(argv.slice(1));
+    const { notes } = await api('GET', `/notes?limit=${Number(f.limit) || 30}`);
+    for (const n of notes) console.log(`#${n.id}  ${new Date(n.ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}  ${n.text}`);
+    return;
+  }
   if (cmd === 'loops') {
     const { loops } = await api('GET', '/loops');
     for (const l of loops) console.log(`${l.id}  ${l.state.padEnd(8)} turn ${l.turn}/${l.cond.maxTurns}  ${l.stopReason ?? ''}${l.stopDetail ? ' (' + l.stopDetail + ')' : ''}  ${l.label}`);
@@ -207,6 +234,6 @@ async function run() {
     }
   }
   if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
-  console.log('usage: farm start | hooks … | run … | runs | loops | cancel <run-or-loop id> | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
+  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
 }
 run();

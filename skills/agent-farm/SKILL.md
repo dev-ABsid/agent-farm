@@ -139,6 +139,14 @@ If you don't answer before the deadline, the fallback drafter writes it. A faile
 - UI edits (`ui/index.html`) are live on the next page load without a restart. Server code changes need a restart.
 - Changing the farm's own code or UI: follow `~/agent-farm/CLAUDE.md` (how to check UI changes, theme tokens, design decisions to keep).
 
+## 5. Logs, run history and friction notes
+
+- `farm history [--limit N] [--failed]`: finished runs (seat, status, duration, why it stopped). Kept across restarts.
+- `farm note "what went wrong"`: when the user complains about the farm ("quota looks wrong", "board froze"), save it as a
+  note right away, then carry on. `farm notes` lists them.
+- Debugging the farm: read `~/.agent-farm/logs/farmd-<today>.jsonl` (run phases and ends, loops, board JS errors as
+  `ui.error`, crashes) before guessing.
+
 ## Gotchas
 
 - **Hook endpoint rule:** `/hooks/*` rejects any request with an `Origin` header or a non-JSON body. This blocks web pages from planting fake agents. To test with curl, send `-H 'content-type: application/json'` and no Origin header.

@@ -9,7 +9,23 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700;800&family=Atkinson+Hyperlegible+Mono:wght@400;500;600;700&family=Chakra+Petch:wght@500;600;700&display=swap" rel="stylesheet">
 <script>try { const t = localStorage.getItem("af-theme"); document.documentElement.dataset.theme = ["pitch", "midnight", "disco"].includes(t) ? t : "pitch"; } catch { document.documentElement.dataset.theme = "pitch"; }</script>
+<script>/* send board JS errors to farmd's log (logs/farmd-*.jsonl, kind ui.error); max 20 per page load */
+(() => {
+  const seen = new Set(); let sent = 0;
+  const report = (message, source, line, col, stack) => {
+    const key = `${message}|${source}|${line}`;
+    if (!message || seen.has(key) || sent >= 20) return;
+    seen.add(key); sent++;
+    try {
+      fetch("/api/client-errors", { method: "POST", keepalive: true, headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: String(message).slice(0, 500), source: String(source || "").split("/").pop().split("?")[0], line, col, stack: String(stack || "").slice(0, 1500), page: location.pathname + location.search }) }).catch(() => {});
+    } catch {}
+  };
+  window.addEventListener("error", e => { if (e.message) report(e.message, e.filename, e.lineno, e.colno, e.error && e.error.stack); });
+  window.addEventListener("unhandledrejection", e => { const r = e.reason; report(`Unhandled rejection: ${(r && r.message) || r}`, "", 0, 0, r && r.stack); });
+})();</script>
 <script src="characters.js"></script>
+<script src="markdown.js"></script>
 <script src="use-score.js"></script>
 <!--
   AGENT FARM — city view (design mockup, demo data). Character art lives in characters.js.
@@ -232,6 +248,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .plate{display:flex;align-items:center;gap:6px}
 .bdot{display:none;flex:none;width:7px;height:7px;border-radius:50%;background:var(--stc,var(--idle));box-shadow:0 0 6px var(--stc,transparent)}
 .plate b{font-family:var(--fun);font-size:16px;font-weight:600;color:var(--team);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plate b.open-cc{cursor:pointer}.plate b.open-cc:hover{text-decoration:underline;text-underline-offset:3px}
 .plate span{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap}
 .bproj{font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bobj{font-size:13px;font-weight:600;margin:3px 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -428,6 +445,12 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .wire-flow.hl{stroke-width:2.8}
 .port{stroke:#05070f;stroke-width:2}
 @keyframes flow{to{stroke-dashoffset:-30}}
+/* hovering a worker: its boss looks up — a small hop, a soft spotlight under the chair, the card glows in the team colour */
+.seat.boss-of{border-color:var(--team);box-shadow:0 0 30px -10px var(--team)}
+.seat.boss-of .bchar>.ch,.pod.boss-of .pod-art>.ch{animation:boss-hop .6s cubic-bezier(.3,1.5,.5,1);filter:drop-shadow(0 0 7px color-mix(in srgb,var(--team) 55%,transparent))}
+.seat.boss-of .bchar::after{content:"";position:absolute;left:12%;right:12%;bottom:-6px;height:12px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--team) 50%,transparent),transparent);animation:fade-in .3s ease-out;pointer-events:none}
+@keyframes boss-hop{0%{transform:none}35%{transform:translateY(-8%) scale(1.04)}70%{transform:translateY(1%) scale(1.02,.98)}100%{transform:none}}
+.pod.boss-of{border-color:var(--team);box-shadow:0 0 22px -6px var(--team)}
 .roads{position:absolute;inset:0;width:100%;height:100%;z-index:1;overflow:visible;pointer-events:none}
 .road-kerb{fill:none;stroke:rgba(140,158,210,.34);stroke-width:28;stroke-linecap:butt;stroke-linejoin:miter}
 .road-pave{fill:none;stroke:#232a52;stroke-width:24;stroke-linecap:butt;stroke-linejoin:miter}
@@ -545,6 +568,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .modal-h .d-close{margin-left:auto}
 .mh3{font-family:var(--fun);font-size:16px;font-weight:600;margin:14px 0 8px}
 .sp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+#sp-grid{grid-template-columns:repeat(4,1fr)}#sp-grid .sp-card[data-sp="mix"]{grid-column:1/-1;display:flex;align-items:center;gap:14px}#sp-grid .sp-card[data-sp="mix"] .sp-prev{width:150px;margin:6px 0 0;flex:none}
 .sp-card{position:relative;text-align:left;border-radius:16px;border:1.5px solid var(--line-2);background:linear-gradient(180deg,#161b40,#0e1230);padding:10px 12px 12px;transition:border-color .2s,transform .2s}
 .sp-card:hover{border-color:var(--muted);transform:translateY(-2px)}
 .sp-card.sel{border-color:var(--boss);box-shadow:0 0 26px -10px var(--boss)}
@@ -632,6 +656,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .msg .hd{display:flex;gap:6px;align-items:baseline;font-size:10.5px;color:var(--dim);font-family:var(--mono)} .msg .hd b{font-family:var(--fun);font-size:13px;color:var(--c,var(--text))}
 .msg .bd{margin-top:2px;padding:8px 10px;border-radius:4px 12px 12px 12px;background:#141938;border:1px solid var(--line);font-size:12.5px;line-height:1.5}
 .msg .bd-text{white-space:pre-wrap;word-break:break-word}
+.md.bd-text,.md.plan-text{white-space:normal}
+.md p{margin:0 0 6px}.md p:last-child,.md>:last-child{margin-bottom:0}
+.md .md-h{font-family:var(--fun);font-weight:700;color:var(--text);font-size:13px;margin:8px 0 3px}.md .md-h1{font-size:15px}.md .md-h2{font-size:14px}.md>.md-h:first-child{margin-top:0}
+.md b{color:var(--text);font-weight:700}.md i{font-style:italic}.md s{opacity:.7}
+.md a{color:var(--cursor);text-decoration:underline;text-underline-offset:2px}
+.md code.md-code{font-family:var(--mono);font-size:.92em;background:color-mix(in srgb,var(--text) 8%,transparent);border:1px solid var(--line);border-radius:4px;padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.md pre.md-pre{font-family:var(--mono);font-size:11.5px;line-height:1.45;white-space:pre;overflow:auto;background:color-mix(in srgb,var(--bg) 70%,transparent);border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin:4px 0 6px}
+.md ul.md-l,.md ol.md-l{margin:2px 0 6px;padding-left:18px}.md li{margin:1px 0}.md li.sub{margin-left:16px;list-style-type:circle}
+.md blockquote{margin:4px 0 6px;padding:1px 0 1px 9px;border-left:2px solid var(--line-2);color:var(--muted)}
+.md hr{border:0;border-top:1px solid var(--line);margin:8px 0}
+.md .md-tw{overflow:auto;margin:4px 0 6px}.md table.md-t{border-collapse:collapse;font-size:11.5px}.md th,.md td{border:1px solid var(--line);padding:3px 7px;text-align:left;vertical-align:top}.md th{background:color-mix(in srgb,var(--text) 6%,transparent);font-weight:700}
 .msg .bd.collapsible:not(.expanded) .bd-text{max-height:4.5em;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,#000 55%,transparent 100%);mask-image:linear-gradient(to bottom,#000 55%,transparent 100%)}
 .msg-more{display:inline-block;margin-top:4px;padding:1px 0;font-family:var(--mono);font-size:10.5px;color:var(--meet);opacity:.88}
 .msg-more:hover{opacity:1;text-decoration:underline}
@@ -785,6 +820,7 @@ html[data-theme] .table{background:radial-gradient(70% 45% at 50% 56%,color-mix(
 /* ================= power grid: battery bank + mini batteries (cells fill with usage) ================= */
 .gridcol .acct{background:var(--cardbg);border-color:color-mix(in srgb,var(--acc) 36%,var(--edge))}
 .gridcol .acct.main{padding:12px 13px 11px}
+.gridcol .acct.main.hl{border-color:var(--acc);box-shadow:0 0 34px -6px var(--acc),inset 0 1px 0 rgba(255,255,255,.05)}
 .gridcol .m-name{font-weight:700;letter-spacing:-.01em}
 .pg-bank{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:22px;padding:0 4px}
 .pg-bus{position:absolute;left:calc(16.6% + 2px);right:calc(16.6% + 2px);top:-10px;height:2px;border-radius:1px;
@@ -1130,15 +1166,18 @@ const effStatus = a => {
   if (isBoss(a)) return bossStatus(a);
   return a.status;
 };
+const BOSS_DOCK_AFTER = 10 * MIN;
 function shouldBeInPods(b) {
   if (bossStatus(b) !== "idle") { delete b.asleepSince; return false; }
   if (b.ended) b.asleepSince = b.asleepSince || b.endedAt || b.lastActive || now();
   else if (!powered(b)) b.asleepSince = b.asleepSince || now();
   else b.asleepSince = (b.lastActive || now()) + 2 * MIN;
-  return now() - b.asleepSince >= 2 * MIN;
+  const idleFrom = b.ended || !powered(b) ? b.asleepSince : (b.lastActive || now());
+  return now() - idleFrom >= BOSS_DOCK_AFTER;
 }
-// Up to BOSS_ROOM_KEEP live bosses stay in the room however long they idle; beyond that the oldest-idle retire first.
-const BOSS_ROOM_KEEP = 2;
+// The BOSS_ROOM_KEEP most recently active live bosses stay in the room however long they idle; the rest go to the
+// sleep pods once idle for BOSS_DOCK_AFTER, oldest-idle first. Closed chats always dock after BOSS_DOCK_AFTER.
+const BOSS_ROOM_KEEP = 4;
 function bossesForPods() {
   const eligible = state.bosses.filter(shouldBeInPods);
   const docked = new Set(eligible.filter(b => b.ended));   // closed sessions always dock
@@ -1314,8 +1353,22 @@ function slotHTML(seed) {
 }
 function bindAgentEl(el, getter) {
   el.addEventListener("click", () => { const a = getter(); if (a) openDrawer(a.id); });
-  el.addEventListener("mouseenter", () => { const a = getter(); if (a) highlight(a.account); });
-  el.addEventListener("mouseleave", () => highlight(null));
+  el.addEventListener("mouseenter", () => { const a = getter(); if (a) { highlight(a.account); showBossOf(a); } });
+  el.addEventListener("mouseleave", () => { highlight(null); showBossOf(null); });
+}
+
+// Claude Code's VS Code extension opens (or focuses) a session from this link; the OS hands it to the last-focused VS Code window.
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const claudeChatLink = b => b && String(b.id).startsWith("claude:") && SESSION_ID_RE.test(b.sessionId || "") ? `vscode://anthropic.claude-code/open?session=${encodeURIComponent(b.sessionId)}` : null;
+function openExternal(url) { const a = document.createElement("a"); a.href = url; a.rel = "noopener"; a.click(); }
+// farmd runs `code --open-url`, which works even when the board sits in VS Code's integrated browser (that ignores vscode:// links)
+async function openClaudeChat(b) {
+  const url = claudeChatLink(b); if (!url) return;
+  try {
+    const r = await fetch("/api/open-chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: b.sessionId }) });
+    if (r.ok) { toast(`Opening “${bossTitle(b, 40)}” in Claude Code`); return; }
+  } catch {}
+  openExternal(url);
 }
 
 function createSeatEl(bossId) {
@@ -1326,6 +1379,7 @@ function createSeatEl(bossId) {
     <div class="seat-info"><div class="plate"><i class="bdot"></i><b></b><span></span></div><div class="bproj"></div><div class="bobj"></div><ol class="plan"></ol></div>
     <div class="bsay"><span></span></div><div class="bqueue"></div></div>`;
   el.addEventListener("click", () => { if (bossById(bossId)) openDrawer(bossId); });
+  $(".plate b", el).addEventListener("click", ev => { const b = bossById(bossId); if (!claudeChatLink(b)) return; ev.stopPropagation(); openClaudeChat(b); });
   el.addEventListener("mouseenter", () => { if (bossById(bossId)) highlightTeam(bossId); });
   el.addEventListener("mouseleave", () => highlightTeam(null));
   const entry = { root: el, chair: $(".chair-wrap", el), char: $(".bchar", el), dot: $(".bdot", el), name: $(".plate b", el), count: $(".plate span", el), proj: $(".bproj", el), obj: $(".bobj", el), plan: $(".plan", el), say: $(".bsay", el), saySpan: $(".bsay span", el), queue: $(".bqueue", el), key: null, chairKey: null, leaving: false };
@@ -1378,6 +1432,9 @@ function buildCity() {
       el.innerHTML = `<div class="rooftop"><div class="rt rt-moon" style="right:36%"></div><div class="rt rt-tank" style="right:14%"></div></div>
         ${plaqueHTML(id)}<div class="room-h"><span class="occ"><span id="occ-pods"></span><span class="more" id="pods-more"></span></span></div><div class="pods" id="pods"></div><div class="door"></div>`;
       wrap.appendChild(el);
+      const pods = $("#pods", el);
+      pods.addEventListener("mouseover", ev => { const a = agentById(ev.target.closest(".pod[data-open]")?.dataset.open); showBossOf(a && !isBoss(a) ? a : null); });
+      pods.addEventListener("mouseleave", () => showBossOf(null));
     }
   }
 }
@@ -1446,7 +1503,7 @@ function buildPicker() {
   const P = [PHEX.claude, PHEX.codex, PHEX.cursor];
   const wopts = [["mix", "Mix", "Every agent gets a random one"], ...SPECIES_IDS.map(k => [k, SPECIES[k].name, SPECIES[k].desc])];
   $("#sp-grid").innerHTML = wopts.map(([k, name, desc], i) => {
-    const prev = ["working", "thinking", "idle"].map((st, j) => workerSVG(`pv-${k}-${j}`, st, { species: k === "mix" ? SPECIES_IDS[(j * 4 + 1) % SPECIES_IDS.length] : k, color: P[j], exact: true, role: k === "mix" ? ["dev", "research", "test"][j] : null })).join("");
+    const prev = ["working", "thinking", "idle"].map((st, j) => workerSVG(`pv-${k}-${j}`, st, { species: k === "mix" ? SPECIES_IDS[(j * 3 + 1) % SPECIES_IDS.length] : k, color: P[j], exact: true, role: k === "mix" ? ["dev", "research", "test"][j] : null })).join("");
     return `<button class="sp-card${charMode === k ? " sel" : ""}" data-sp="${k}"><span class="sp-num">${i === 0 ? "★" : "#" + i}</span><div class="sp-prev">${prev}</div><b>${esc(name)}</b><small>${esc(desc)}</small></button>`;
   }).join("");
   const bopts = [["auto", "Auto", "Each boss gets a different look"], ...BOSS_IDS.map(k => [k, BOSSES[k].name, BOSSES[k].traits])];
@@ -1602,7 +1659,7 @@ function renderPods() {
   moreEl.textContent = hidden.length ? `+${hidden.length} more` : "";
   moreEl.title = hidden.length ? hidden.map(a => isBoss(a) ? bossTitle(a) : a.name).join(", ") : "";
   $("#room-pods").classList.toggle("lit", sleepers.length > 0);
-  const key = sleepers.slice(0, PODS).map(a => `${a.id}:${a.account}:${isBoss(a) ? bossTitle(a) + ":" + a.team : ""}:${a.enter ? 1 : 0}:${walkingAgents.has(a.id) ? 1 : 0}`).join("|") + charMode + bossMode + hlAcc + hlTeam;
+  const key = sleepers.slice(0, PODS).map(a => `${a.id}:${a.account}:${isBoss(a) ? bossTitle(a) + ":" + a.team : ""}:${a.enter ? 1 : 0}:${walkingAgents.has(a.id) ? 1 : 0}`).join("|") + charMode + bossMode + hlAcc + hlTeam + hlBoss;
   if (key === podKey) return;
   podKey = key;
   let html = "";
@@ -1615,7 +1672,7 @@ function renderPods() {
     const teamColor = boss ? safeTeam(a.team) : teamOf(a);
     const label = boss ? bossTitle(a, 24) : a.name;
     const fullLabel = boss ? bossTitle(a) : a.name;
-    html += `<div class="pod${a.enter ? " enter" : ""}${hlAcc === a.account ? " hl" : ""}${hlTeam === (boss ? a.id : a.boss) ? " thl" : ""}${walkingAgents.has(a.id) ? " walking-dest" : ""}" data-open="${esc(a.id)}" style="--acc:${provColor};--team:${teamColor}" title="${esc(fullLabel)}"><span class="crown">♛</span>
+    html += `<div class="pod${a.enter ? " enter" : ""}${hlAcc === a.account ? " hl" : ""}${hlTeam === (boss ? a.id : a.boss) ? " thl" : ""}${boss && hlBoss === a.id ? " boss-of" : ""}${walkingAgents.has(a.id) ? " walking-dest" : ""}" data-open="${esc(a.id)}" style="--acc:${provColor};--team:${teamColor}" title="${esc(fullLabel)}"><span class="crown">♛</span>
       <div class="pod-art">${boss ? bSVG(a, "idle") : wSVG(a, "idle")}</div><div class="dname s-pods"><i></i>${esc(label)}</div><div class="dacc">${esc((acc?.label || "").toUpperCase())}</div></div>`;
     a.enter = false;
   }
@@ -1671,6 +1728,7 @@ function renderBosses() {
 
     const st = effStatus(b), team = state.agents.filter(a => a.boss === b.id);
     e.root.classList.toggle("hl", hlTeam === b.id);
+    e.root.classList.toggle("boss-of", hlBoss === b.id);
     e.root.classList.toggle("is-idle", st === "idle");
     e.root.classList.toggle("walking-dest", walkingAgents.has(b.id));
     if (isNew && !rm) {
@@ -1684,7 +1742,9 @@ function renderBosses() {
     e.dot.className = `bdot s-${st}`;
     const fullTitle = bossTitle(b);
     e.name.textContent = `♛ ${bossTitle(b, 110)}`;
-    e.name.title = fullTitle;
+    const ccLink = claudeChatLink(b);
+    e.name.classList.toggle("open-cc", !!ccLink);
+    e.name.title = ccLink ? `${fullTitle}\nClick to open this chat in Claude Code (VS Code)` : fullTitle;
     e.count.textContent = `${team.filter(isActive).length}/${team.length} busy`;
     e.proj.textContent = [b.project, b.model, b.sessionId ? `#${b.sessionId.slice(0, 6)}` : "", b.startedAt ? `started ${hhmm(b.startedAt)}` : ""].filter(Boolean).join(" · ");
     const objText = cleanTaskText(b.objective, e.lastObj || "Main thread");
@@ -2299,7 +2359,15 @@ function startWalk(a, fromWhere, startPt, toRoom) {
   });
 }
 
-let hlAcc = null, hlTeam = null;
+let hlAcc = null, hlTeam = null, hlBoss = null;
+function showBossOf(a) {
+  const boss = a && bossById(a.boss) ? a.boss : null;
+  if (boss === hlBoss) return;
+  const podsChange = [hlBoss, boss].some(id => id && bossById(id)?.room === "pods");
+  hlBoss = boss;
+  for (const [id, e] of seatEls) e.root.classList.toggle("boss-of", id === boss);
+  if (podsChange) renderPods();
+}
 function highlight(acc) { hlAcc = acc; for (const [id, e] of Object.entries(acctEls)) e.root.classList.toggle("hl", id === acc); renderRooms(); renderPods(); drawWire(); }
 function highlightTeam(id) { hlTeam = id; renderRooms(); renderMeeting(); renderPods(); renderBosses(); }
 
@@ -2943,11 +3011,11 @@ function avatarSVG(m, from, st) {
 }
 function nameOf(m, from) { return from === "host" ? "Host (boss)" : from === "user" ? "You" : from === "system" ? "system" : seatOf(m, from)?.name || from; }
 function colorOf2(m, from) { if (from === "host") return "var(--boss)"; if (from === "user") return "var(--cursor)"; const s = seatOf(m, from); return s ? safeProviderColor(seatProv(s.provider)) : "var(--muted)"; }
-function richText(m, t) {
-  let h = esc(t);
+function richText(m, t, plain = false) {
+  let h = plain ? esc(t) : AFMarkdown.mdHTML(t);
   h = h.replace(/\[\[test:\s*([\s\S]*?)\]\]/g, (_, c) => `<span class="tchip">🧪 ${c}</span>`);
   const ids = [...m.config.participants, ...m.config.testers].map(s => s.id).concat(["host"]);
-  h = h.replace(/@([a-z0-9-]+)/gi, (w, id) => ids.includes(id.toLowerCase()) ? `<span class="mention">${w}</span>` : w);
+  h = h.replace(/(<[^>]*>)|@([a-z0-9-]+)/gi, (w, tag, id) => tag || !ids.includes(id.toLowerCase()) ? w : `<span class="mention">${w}</span>`);
   return h;
 }
 const chatViews = new Map(); // meetingId -> { msgEls: Map<seq, el>, planEls: Map<ver, { el, votesEl }>, expanded: Set<seq>, lastPlanV, lastFrom, sameCount }
@@ -3204,7 +3272,7 @@ function renderChat() {
       const expanded = collapsible && view.expanded.has(msg.seq);
       const cls = `plan-group${collapsible ? " collapsible" : ""}${expanded ? " expanded" : ""}`;
       const btn = collapsible ? `<button class="msg-more" type="button" data-toggle-seq="${esc(msg.seq)}" data-more="view full plan">${expanded ? "view less" : "view full plan"}</button>` : "";
-      const el = makeNode(`<div class="${cls}"><div class="plan-hd"><span>📋 Outcome v${esc(v)} · ${esc(m.config.outcome || "plan")} · by ${esc(m.plan?.version === v ? (m.plan.author || msg.from) : (msg.meta?.author || msg.from))}</span><small>#${esc(msg.seq)} · ${esc(hhmmss(msg.ts))}</small></div><div class="plan-text">${esc(msg.text)}</div>${btn}<div class="plan-tally"></div><div class="plan-votes"></div><div class="dissent"></div></div>`);
+      const el = makeNode(`<div class="${cls}"><div class="plan-hd"><span>📋 Outcome v${esc(v)} · ${esc(m.config.outcome || "plan")} · by ${esc(m.plan?.version === v ? (m.plan.author || msg.from) : (msg.meta?.author || msg.from))}</span><small>#${esc(msg.seq)} · ${esc(hhmmss(msg.ts))}</small></div><div class="plan-text md">${AFMarkdown.mdHTML(msg.text)}</div>${btn}<div class="plan-tally"></div><div class="plan-votes"></div><div class="dissent"></div></div>`);
       const votesEl = $(".plan-votes", el);
       view.msgEls.set(msg.seq, el);
       view.planEls.set(v, { el, votesEl, tallyEl: $(".plan-tally", el), dissentEl: $(".dissent", el), tallyKey: "" });
@@ -3234,7 +3302,7 @@ function renderChat() {
     const btn = collapsible ? `<button class="msg-more" type="button" data-toggle-seq="${esc(msg.seq)}" data-more="view more">${expanded ? "view less" : "view more"}</button>` : "";
     const el = makeNode(`<div class="msg ${cls}" style="--c:${colorOf2(m, msg.from)}"><div class="av">${avatarSVG(m, msg.from, "done")}</div><div>
       <div class="hd"><b>${esc(nameOf(m, msg.from))}</b>${msg.meta?.ready === true ? `<span class="ready-badge">ready</span>` : ""}<span>#${esc(msg.seq)}</span>${msg.to ? `<span>→ @${esc(msg.to)}</span>` : ""}${tag ? `<span>${tag}</span>` : ""}<span>${esc(hhmmss(msg.ts))}</span></div>
-      <div class="${bdCls}"><div class="bd-text">${richText(m, msg.text)}</div>${btn}</div></div></div>`);
+      <div class="${bdCls}"><div class="bd-text${msg.kind === "test.result" ? "" : " md"}">${richText(m, msg.text, msg.kind === "test.result")}</div>${btn}</div></div></div>`);
     view.msgEls.set(msg.seq, el);
     insertMsgNode(el); fresh.push(el);
     newCount++;
