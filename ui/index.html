@@ -1725,8 +1725,8 @@ function renderBosses() {
   }
 
   const totalQ = seated.reduce((s, b) => s + b.queue.length, 0);
-  const asleep = state.bosses.length - seated.length;
-  $("#br-meta").textContent = `${seated.length} awake${asleep > 0 ? ` · ${asleep} asleep` : ""} · ${totalQ} queued`;
+  const asleep = state.bosses.length - seated.length, working = seated.filter(isActive).length, idle = seated.length - working;
+  $("#br-meta").textContent = `${working} working${idle > 0 ? ` · ${idle} idle` : ""}${asleep > 0 ? ` · ${asleep} asleep` : ""} · ${totalQ} queued`;
   const projects = new Set(state.bosses.map(b => b.project || b.id)).size;
   const total = state.agents.length + state.bosses.length;
   const citySub = $("#city-sub"); if (citySub) citySub.textContent = `${projects} project${projects === 1 ? "" : "s"} · ${total} agent${total === 1 ? "" : "s"}`;
