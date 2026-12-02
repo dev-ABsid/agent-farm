@@ -14,6 +14,11 @@ export const SEAT_ALIASES: Record<string, SeatBase> = {
   deepseek:  { name: 'DeepSeek Flash', provider: 'cursor', model: 'deepseek-v41-flash-1017-medium', accountId: 'cursor' },
   hydrogen:  { name: 'Hydrogen',       provider: 'agy',    model: 'gemini-4-hydrogen-medium',       accountId: 'agy:1' },
   hydrogen2: { name: 'Hydrogen · AGY2', provider: 'agy2',  model: 'gemini-4-hydrogen-medium',       accountId: 'agy:2' },
+  neon:      { name: 'Neon',           provider: 'agy',    model: 'gemini-4-neon-medium',           accountId: 'agy:1' },
+  neon2:     { name: 'Neon · AGY2',    provider: 'agy2',   model: 'gemini-4-neon-medium',           accountId: 'agy:2' },
+  carbon:    { name: 'Carbon',         provider: 'agy',    model: 'gemini-4-carbon-medium',         accountId: 'agy:1' },
+  carbon2:   { name: 'Carbon · AGY2',  provider: 'agy2',   model: 'gemini-4-carbon-medium',         accountId: 'agy:2' },
+  'opus-ir': { name: 'Opus 5.5 · IR',  provider: 'claude', model: 'claude-opus-5-5',                accountId: 'claude:ir' },
   // low-end testers / summarizers
   haiku:          { name: 'Haiku 5.5',      provider: 'claude', model: 'claude-haiku-5-5',            accountId: 'claude:default' },
   luna:           { name: 'GPT-5.6 Luna',   provider: 'mirai',  model: 'gpt-5.6-luna',                accountId: 'mirai' },
