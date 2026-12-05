@@ -3,7 +3,7 @@
 //   farm runs → runner stream → runToAgent → store.commitAgent → SSE
 //   meetings → engine events → store.commitMessage (persisted) / publishEphemeral (typing) → SSE
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,6 +103,14 @@ export async function main() {
   let publish: (m: FarmMessage) => void = () => {};
   let ephemeral: (type: string, data: unknown) => void = () => {};
 
+  // Bosses sent home from the board: their stray events are dropped until the user types in that chat again.
+  const dismissed = new Map<string, number>();
+  const muted = (ev: AgentEvent): boolean => {
+    const k = agentKey({ provider: ev.provider, accountId: ev.accountId, sessionId: ev.sessionId });
+    if (!dismissed.has(k)) return false;
+    if (!ev.agentId && ev.kind === 'prompt') { dismissed.delete(k); return false; }
+    return true;
+  };
   const applyEvent = (ev: AgentEvent, now: number) => {
     if (!store.appendEvent(ev).applied) return;
     const next = reduceAgent(store.getAgent(agentKey(ev)), ev, now);
@@ -124,6 +132,7 @@ export async function main() {
     const now = Date.now();
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     for (const ev of mapClaudeHook(body, { accountId, now })) {
+      if (muted(ev)) continue;
       if (typeof b.transcript_path === 'string') {
         const tp = b.transcript_path;
         transcripts.set(agentKey(ev), ev.agentId ? join(dirname(tp), ev.sessionId, 'subagents', `agent-${ev.agentId}.jsonl`) : tp);
@@ -320,7 +329,27 @@ export async function main() {
 
   const api = createApi({
     runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
-    isEnabled, setAccountEnabled, loops, history,
+    isEnabled, setAccountEnabled, loops, history, ideasDir: join(HOME, 'ideas'),
+    watchDir: join(HOME, 'watch'),
+    gh: (args) => new Promise((res) => {
+      execFile('gh', args, { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
+        (err, stdout, stderr) => res({ code: err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0, stdout: String(stdout), stderr: String(stderr || (err && !stderr ? err.message : '')) }));
+    }),
+    dismissBoss: (key) => {
+      if (!store.getAgent(key)?.isBoss) return null;
+      let removed = 0;
+      for (const a of store.snapshot().agents) {
+        if (a.key !== key && (a.bossKey !== key || (a.runId && runner.get(a.runId)?.status === 'running'))) continue;
+        const msg = store.removeAgent(a.key);
+        if (msg) { publish(msg); removed++; }
+        transcripts.delete(a.key);
+      }
+      dismissed.set(key, Date.now());
+      flog('info', 'boss.dismiss', `[board] boss ${key} sent home (${removed} record(s) removed)`, { key, removed });
+      return removed;
+    },
+    bossKeyFor: (sid) => store.snapshot().agents.filter((a) => a.isBoss && a.sessionId === sid)
+      .sort((x, y) => (y.lastEventAt ?? 0) - (x.lastEventAt ?? 0))[0]?.key,
     openUrl: (url) => {
       const child = spawn(existsSync('/usr/bin/code') ? '/usr/bin/code' : 'code', ['--open-url', url], { detached: true, stdio: 'ignore' });
       child.on('error', (err) => flog('warn', 'open-chat', `[open-chat] could not run code --open-url: ${err.message}`));
@@ -386,6 +415,7 @@ export async function main() {
   };
   const decay = () => {
     const now = Date.now();
+    for (const [k, at] of dismissed) if (now - at > 12 * 60 * 60_000) dismissed.delete(k);
     for (const rec of store.snapshot().agents as AgentRecord[]) {
       if (rec.runId && runner.get(rec.runId)?.status === 'running') continue;
       const age = now - rec.lastEventAt;

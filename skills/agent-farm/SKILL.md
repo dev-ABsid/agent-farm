@@ -29,11 +29,16 @@ $S/ensure-farmd.sh                         # reuse :4800 or start it detached (l
 ## 2. Hand work to another model or account (`farm run`)
 
 ```bash
-farm run --seat sonnet-ir --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--label X] [--wait]
+farm run --seat sonnet-ir --task .farm/tasks/X.md [--brief .farm/briefs/Y.md] [--label X] [--summary "one line"] [--wait]
 farm run --provider claude --account claude:ir --model claude-sonnet-5-5 --prompt "…" --wait
 farm run --provider gpt --account gpt:default --model gpt-6.1-terra --prompt "…" --mode text --wait
 farm runs   ·   farm loops   ·   farm cancel <runId | loopId>
 ```
+
+- **Summary line:** the board shows one line on what the agent was asked to do (under CURRENT TASK). It comes from the
+  task's `# Task:` line, else its first heading, else its first sentence; pass `--summary "…"` (API: `brief`) to set it.
+- **Boss link:** a run started from a Claude Code chat shows under that chat's boss on the board (the CLI sends
+  `CLAUDE_CODE_SESSION_ID`). Use `--boss-session <uuid>` to file it under another chat, `--bossKey` to set it exactly.
 
 - **Long jobs: keep going until done.** GPT models often end a turn early and say "not complete". Add a done
   condition and the farm sends "continue, you are not done" into the **same session** (`codex exec resume`,
@@ -65,7 +70,9 @@ farm runs   ·   farm loops   ·   farm cancel <runId | loopId>
 
   Mirai is text-only.
 - **Who picks the team:** the user chooses models and accounts. If they name an account, pass `--account` explicitly. Check its quota in `status.mjs` first and warn if it is low.
-- **Modes:** `--mode tools` (the default) lets the agent edit files in `cwd`. Use `--mode text` for reviews and questions.
+- **Modes:** `--mode tools` (the default) lets the agent edit files in `cwd`, run commands and search the web (Claude
+  included). `--mode research` is the same but never flagged as "spinning" for searching a lot; `--mode read` is read-only;
+  `--mode text` (no tools) for reviews and questions. Any other mode is refused.
 - **Effort:** `--effort low|medium|high|xhigh|max`. Claude gets `--effort`, GPT/Codex `model_reasoning_effort`; for
   Antigravity and Cursor the farm switches to the model's effort variant (`gemini-4-hydrogen-high`,
   `deepseek-v41-flash-1017-max`; max steps down to xhigh/high). A model without effort variants is refused with what it offers.
@@ -114,7 +121,9 @@ If you don't answer before the deadline, the fallback drafter writes it. A faile
 
 - Seat/provider `muse`: research and small tasks, **text-only** (it can't see local files; never a tester).
   `farm run --provider muse --mode text --prompt "…" --wait`.
-- Each request uses its own Muse side chat ("Agent Farm · <label>"), archived afterwards.
+- Each request uses its own Muse side chat ("Agent Farm · <label>"), archived afterwards. A reply like "I'm researching,
+  I'll bring back a report" is treated as a status note: the farm keeps waiting (up to 8 quiet minutes) for the real
+  answer. Muse runs default to a 30-minute timeout.
 - Login lives in `~/.config/muse-cli/cookies.txt` (copied from Firefox, profile in `~/.config/mozilla/firefox`). On
   "muse login expired", ask the user to sign in at muse.ai in Firefox, then re-export the `muse.ai` cookies from that
   profile's `cookies.sqlite` (only `muse.ai` rows, file mode 600).
@@ -129,6 +138,40 @@ If you don't answer before the deadline, the fallback drafter writes it. A faile
   downloads `result.patch` + `summary.md` to `<cwd>/.farm/muse-runs/<run>/` and checks it applies. **Never applied
   automatically**: review it, then `git apply <patch>`. Projects under `codeDenyPaths` (list them on the `muse` entry in `accounts.json`)
   are refused. Code goes to Meta: only use it on projects the user has cleared for that.
+
+## 3b. Moonshot room (idea sessions: use this, not a meeting, when the user wants new ideas)
+
+Meetings converge on the safe answer; the Moonshot room is built to diverge. In a test on four problems (2026-12-04) it
+beat the meeting room on novelty every time, and almost none of the "crazy but right" ideas survived a meeting.
+
+```json
+{ "title": "Bring people back to the library",
+  "problem": "the problem in a few lines, with any hard constraints",
+  "participants": ["hydrogen", "deepseek", "sonnet-ir", { "alias": "opus-ir", "effort": "medium" }, { "alias": "gpt-terra", "effort": "medium" }],
+  "places": ["library trade journals", "Reddit r/Libraries"],   // optional suggestions, never a limit
+  "web": true, "collideRounds": 2, "writer": "sonnet-ir", "cwd": "/abs/project" }
+```
+
+```bash
+farm idea start session.json [--wait]   ·   farm idea list   ·   farm idea show <id> [--doc]   ·   farm idea wait <id>   ·   farm idea cancel <id>
+```
+
+Flow (automatic): **scout** (each agent searches alone with its own tools, reads real pages, uses the suggested places
+only as extras, notes sites it could not open, turns sparks into ideas through its own lens) → **collide** ×N (two random
+ideas from others, combine or mutate, no criticism; if everyone cited the same sites, round 1 must search elsewhere first)
+→ **champion** (2 best bets + 3 ranked wild cards each; every agent ends up with a different wild card) → **shortlist**
+(one writer: 3 solid, 3 wild, 1 long shot with sources and a test for this week; every other idea gets a reason).
+Wild cards skip any vote. Output: `<cwd>/.farm/ideas/<id>/outcome.md` (Shortlist · Wild cards · Graveyard · Sources by
+agent · Best bets). The agents sit in the **Moonshot** room; its header shows ideas and phase, click it for the document.
+The user picks the team. A session of 5 agents is about 16 runs and 5–15 minutes.
+
+## 3c. Watchtower (always-on watchers, no boss)
+
+The second building (top-bar `Farm | Watchtower`, key `B`). Free scripts check GitHub (notifications every 5 min, your
+stale PRs hourly) and make cards; mentions and review requests wake one text-only agent (default `sonnet-ir`, low) that
+writes a summary and a draft reply. Nothing is posted or marked read. API: `GET /api/watch`, `POST /api/watch/check`,
+`POST /api/watch/cards/:id/wake|dismiss|sent`. Settings in `~/.agent-farm/watch/config.json` (`enabled`, `githubEveryMs`,
+`staleAfterHours`, `wakeCap`, `agentSeat`, `autoWake`).
 
 ## 4. Hooks, usage, restart
 

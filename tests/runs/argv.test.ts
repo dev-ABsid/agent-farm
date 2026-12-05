@@ -69,7 +69,7 @@ describe('buildArgv', () => {
             '--permission-mode',
             'acceptEdits',
             '--allowedTools',
-            'Bash',
+            'Bash,WebSearch,WebFetch',
           ]);
           assert.equal(args.includes('--tools'), false);
         },
@@ -294,6 +294,14 @@ describe('read mode', () => {
   });
 });
 
+describe('cursor research mode', () => {
+  it('stays in ask mode but forces approval so web searches are not rejected', () => {
+    const { args } = buildArgv(makeSpec({ provider: 'cursor', mode: 'research' }), { home: HOME });
+    assert.equal(args[args.indexOf('--mode') + 1], 'ask');
+    assert.ok(args.includes('--force'));
+  });
+});
+
 describe('buildArgv muse', () => {
   const spec = (mode: RunSpec['mode']): RunSpec => ({ requestId: 'r', provider: 'muse', model: 'muse', prompt: 'find X', cwd: '/tmp', accountId: 'muse', mode });
 
@@ -303,6 +311,11 @@ describe('buildArgv muse', () => {
     assert.match(args[1], /src\/runs\/muse-ask\.ts$/);
     assert.equal(args[2], '--');
     assert.equal(args[3], 'find X');
+  });
+
+  it('stops the Muse chat wait 30s before the run timeout', () => {
+    assert.equal(buildArgv({ ...spec('text'), timeoutMs: 1_800_000 }, { home: '/home/u' }).env.MUSE_MAX_MS, '1770000');
+    assert.equal(buildArgv(spec('research'), { home: '/home/u' }).env.MUSE_MAX_MS, '570000');
   });
 
   it('tells Muse in read mode that it cannot see local files; tools mode runs the VM coder', () => {

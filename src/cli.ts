@@ -3,7 +3,7 @@
 //   farm start                                   run the daemon (http://localhost:4800)
 //   farm hooks install|uninstall|status [acct]   Claude Code hooks in every clausona profile
 //
-//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--wait]
+//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--summary "one line"] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--wait]
 //   farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" [--done-file NOTES.md] [--done-cmd "npm test"] [--max-turns 12] [--stop-at-quota 65] [--allow-fallback] [--wait]
 //   farm run --provider cursor --model deepseek-v41-flash-1017-low --prompt "…"
 //   farm runs                                    list runs        · farm cancel <runId>
@@ -16,6 +16,9 @@
 //   farm meeting say <id> "text" [--to seat] [--interrupt] [--as user]
 //   farm meeting hold <id> [reason] (any running phase; resume returns there) · resume <id> · continue <id> [--limit N] · wrap <id> · propose <id> <plan.md> · end <id>
 //   farm meeting show <id> [--last N] · farm meeting list
+//
+//   farm idea start <session.json> [--wait]      Moonshot: scout → collide → champion → shortlist (prints the id)
+//   farm idea list · farm idea show <id> [--doc] · farm idea wait <id> · farm idea cancel <id>
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { request } from 'node:http';
@@ -104,6 +107,10 @@ async function run() {
     for (const k of ['seat', 'provider', 'model', 'prompt', 'label', 'room', 'mode', 'account', 'requestId', 'bossKey', 'timeoutMs', 'effort']) if (typeof f[k] === 'string') body[k === 'account' ? 'accountId' : k] = f[k];
     if (typeof f.task === 'string') body.taskFile = f.task;
     if (typeof f.brief === 'string') body.briefFile = f.brief;
+    if (typeof f.summary === 'string') body.brief = f.summary;
+    // runs started from a Claude Code chat sit under that chat's boss on the board
+    const bossSession = typeof f['boss-session'] === 'string' ? f['boss-session'] : process.env.CLAUDE_CODE_SESSION_ID;
+    if (!body.bossKey && bossSession) body.bossSession = bossSession;
     for (const [k, key] of [['until', 'until'], ['done-file', 'doneFile'], ['done-cmd', 'doneCmd']] as const) if (typeof f[k] === 'string') body[key] = f[k];
     if (typeof f['max-turns'] === 'string') body.maxTurns = Number(f['max-turns']);
     if (typeof f['stop-at-quota'] === 'string') body.stopAtQuota = Number(f['stop-at-quota']);
@@ -177,6 +184,41 @@ async function run() {
     return;
   }
 
+  if (cmd === 'idea') {
+    const { pos, f } = flags(argv.slice(2));
+    const id = pos[0];
+    const line = (i: any) => `${i.id}  ${i.state.padEnd(11)} ${String(i.phase).padEnd(10)} ${String(i.ideas).padStart(3)} ideas · ${i.wildCards} wild cards  ${i.title}`;
+    const waitDone = async (ideaId: string) => {
+      for (;;) {
+        const { idea } = await api('GET', `/ideas/${ideaId}`);
+        if (idea.state !== 'running') return idea;
+        await new Promise((r) => setTimeout(r, 10_000));
+      }
+    };
+    const report = (i: any) => {
+      console.log(line(i));
+      if (i.error) console.log(`error: ${i.error}`);
+      if (i.warning) console.log(`note: ${i.warning}`);
+      if (i.outcomePath) console.log(`document: ${i.outcomePath}`);
+    };
+    switch (sub) {
+      case 'start': {
+        const cfg = JSON.parse(readFileSync(resolve(pos[0]), 'utf8'));
+        cfg.cwd ??= process.cwd();
+        const bossSession = typeof f['boss-session'] === 'string' ? f['boss-session'] : process.env.CLAUDE_CODE_SESSION_ID;
+        if (!cfg.bossKey && bossSession) cfg.bossSession = bossSession;
+        const { idea } = await api('POST', '/ideas', cfg);
+        console.log(`Moonshot ${idea.id} started · ${idea.seats.map((x: any) => x.id).join(', ')} · ${idea.web ? 'web on' : 'no web'} · ${idea.collideRounds} collide round(s)`);
+        if (!f.wait) { console.log(`check: farm idea show ${idea.id}`); return; }
+        return report(await waitDone(idea.id));
+      }
+      case 'list': { const { ideas } = await api('GET', '/ideas'); for (const i of ideas) console.log(line(i)); if (!ideas.length) console.log('no Moonshot sessions yet'); return; }
+      case 'show': { const { idea } = await api('GET', `/ideas/${id}`); if (f.doc && idea.outcome) console.log(idea.outcome); else report(idea); return; }
+      case 'wait': return report(await waitDone(id));
+      case 'cancel': { const r = await api('POST', `/ideas/${id}/cancel`, {}); console.log(r.cancelled ? `cancelled ${id}` : `${id} is not running`); return; }
+    }
+  }
+
   if (cmd === 'meeting') {
     const { pos, f } = flags(argv.slice(2));
     const id = pos[0];
@@ -234,6 +276,6 @@ async function run() {
     }
   }
   if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
-  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list');
+  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list | idea start|list|show|wait|cancel');
 }
 run();

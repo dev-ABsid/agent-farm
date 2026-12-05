@@ -53,8 +53,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         // the bwrap sandbox keeps everything but the research dir read-only
         args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,WebSearch,WebFetch,Bash');
       } else {
-        // builders/testers must be able to run commands (tests, screenshots), like agy/cursor/codex runs can
-        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash');
+        // builders/testers must be able to run commands and search the web, like agy/cursor/codex runs can
+        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash,WebSearch,WebFetch');
       }
       if (spec.effort) args.push('--effort', spec.effort);
       if (spec.appendSystemFile) {
@@ -89,7 +89,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         args.push('--mode', 'plan');
       }
       args.push('-p', spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}`
-        : spec.mode === 'research' ? `Research mode: you may search the web and write only inside ${spec.sandbox?.writable?.[0] ?? 'the research dir'}; do not change any other file.\n\n${spec.prompt}` : spec.prompt);
+        : spec.mode === 'research' ? `Research mode: you may search the web and write only inside ${spec.sandbox?.writable?.[0] ?? spec.cwd}; do not change any other file.\n\n${spec.prompt}` : spec.prompt);
       return { cmd, args, env };
     }
 
@@ -107,7 +107,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         ...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
       ];
       if (spec.mode === 'text' || spec.mode === 'read' || spec.mode === 'research') {
-        args.push('--mode', 'ask');
+        // ask mode stays read-only; research also needs --force or cursor rejects its own web searches in -p
+        args.push('--mode', 'ask', ...(spec.mode === 'research' ? ['--force'] : []));
       } else {
         args.push('--force');
       }
@@ -157,7 +158,8 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       return {
         cmd: process.execPath,
         args: ['--no-warnings', path.join(import.meta.dirname, 'muse-ask.ts'), '--', note + spec.prompt],
-        env: { ...env, MUSE_TITLE: spec.label || spec.requestId },
+        // stop waiting a little before the runner's own timeout so the answer so far is still returned
+        env: { ...env, MUSE_TITLE: spec.label || spec.requestId, MUSE_MAX_MS: String(Math.max(60_000, (spec.timeoutMs ?? 600_000) - 30_000)) },
       };
     }
 

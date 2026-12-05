@@ -1,11 +1,12 @@
 // JSON API under /api/* (owned by the boss). Used by the UI and the `farm` CLI.
 import type { Loops } from './runs/loop.ts';
+import { briefOf } from './runs/brief.ts';
 import type { History } from './logging/history.ts';
 import { flog } from './logging/farm-log.ts';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve, basename } from 'node:path';
-import type { Runner, RunSpec, RunProvider, MeetingEngine, MeetingConfig, MeetingCommand } from './core/contracts-s2.ts';
+import type { Runner, RunSpec, RunRecord, RunProvider, MeetingEngine, MeetingConfig, MeetingCommand } from './core/contracts-s2.ts';
 import type { AccountRecord } from './core/types.ts';
 import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALLBACK_SEATS, type SeatInput } from './runs/seats.ts';
 import { uploadMuseMeetingFiles } from './meeting/muse-files.ts';
@@ -13,6 +14,9 @@ import { scratchDirFor, prepareWorktree } from './meeting/worktree.ts';
 import { applyEffort, availableModels } from './runs/effort.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createIdeaEngine, ideaSummary, type IdeaSeat } from './ideas/engine.ts';
+import { createWatchEngine } from './watch/engine.ts';
+import type { GhResult } from './watch/github.ts';
 
 const AGY_BIN = join(homedir(), '.gemini/bin/agy');
 
@@ -37,6 +41,11 @@ export interface ApiDeps {
   loops?: Loops;
   history?: History;
   openUrl?: (url: string) => void;   // hands a vscode:// link to the desktop VS Code (the board may run inside its integrated browser)
+  bossKeyFor?: (sessionId: string) => string | undefined;   // the boss on the board for a chat session id
+  dismissBoss?: (key: string) => number | null;   // removes a boss (and its finished workers) from the board; null if not a boss
+  ideasDir?: string;   // Moonshot idea sessions are saved here
+  watchDir?: string;   // Watchtower state; the watchers start when this and gh are set
+  gh?: (args: string[]) => Promise<GhResult>;
 }
 
 const readCapped = (file: string, cap: number) => {
@@ -47,10 +56,148 @@ const readCapped = (file: string, cap: number) => {
 };
 
 const UI_ERRORS_PER_HOUR = 60;
+const RUN_MODES = new Set(['tools', 'research', 'read', 'text']);
+const MUSE_TIMEOUT_MS = 1_800_000;   // Muse researches for minutes between replies
+const BOSS_SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const str = (v: unknown, n: number) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n);
 
 export function createApi(d: ApiDeps) {
   let uiErrHour = 0, uiErrCount = 0;
+  async function startRun(b: Record<string, any>): Promise<Res> {
+    let provider = b.provider as RunProvider | undefined, model = b.model as string | undefined, accountId = b.accountId as string | undefined;
+    if (b.seat) { const [s] = resolveSeats([b.seat]); provider ??= s.provider; model ??= s.model; accountId ??= s.accountId; }
+    if (!provider || !PROVIDERS.has(provider)) return bad(`provider must be one of ${[...PROVIDERS].join(', ')} (or give "seat")`);
+    if (!model) return bad('model is required (or give "seat")');
+    if (b.effort !== undefined && !EFFORTS.has(b.effort)) return bad(`effort must be one of ${[...EFFORTS].join(', ')}`);
+    const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
+    if (!isAbsolute(cwd) || !existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
+    let prompt = typeof b.prompt === 'string' ? b.prompt : '';
+    const taskText = b.taskFile ? readCapped(resolve(cwd, b.taskFile), 60_000) : '';
+    if (b.taskFile) prompt = `${prompt ? prompt + '\n\n' : ''}Your task (from ${b.taskFile}):\n\n${taskText}`;
+    if (b.briefFile) prompt = `Team brief (from ${b.briefFile}):\n\n${readCapped(resolve(cwd, b.briefFile), 30_000)}\n\n---\n\n${prompt}`;
+    if (!prompt.trim()) return bad('prompt or taskFile is required');
+    if (b.effort && (provider === 'agy' || provider === 'agy2' || provider === 'cursor')) {
+      const r = applyEffort(model, b.effort, await availableModels(provider, { agy: AGY_BIN, cursor: 'cursor-agent' }));
+      if ('error' in r) return bad(r.error);
+      model = r.model;   // agy/cursor encode effort in the model id (…-high)
+    }
+    accountId ??= DEFAULT_ACCOUNT[provider];
+    if (!d.isEnabled(accountId)) return bad(`account ${accountId} is switched off`, 409);
+    const dir = provider === 'claude' ? d.claudeDirs().get(accountId) : undefined;
+    const codexHome = provider === 'gpt' ? d.codexHomes?.().get(accountId) : undefined;
+    const hasSeat = typeof b.seat === 'string' && b.seat.length > 0;
+    const defaultFallbacks = hasSeat ? (DEFAULT_FALLBACK_SEATS[b.seat] ?? []) : undefined;
+    const retry =
+      b.retry && typeof b.retry === 'object'
+        ? {
+            max: typeof b.retry.max === 'number' ? b.retry.max : 1,
+            ...(Array.isArray(b.retry.fallbackSeats)
+              ? { fallbackSeats: b.retry.fallbackSeats.map(String) }
+              : defaultFallbacks
+                ? { fallbackSeats: defaultFallbacks }
+                : {}),
+          }
+        : hasSeat
+          ? { max: 1, fallbackSeats: defaultFallbacks ?? [] }
+          : undefined;
+    if (b.mode !== undefined && !RUN_MODES.has(b.mode)) return bad(`mode must be one of ${[...RUN_MODES].join(', ')}`);
+    const mode: RunSpec['mode'] = b.mode ?? 'tools';
+    const bossKey = b.bossKey ? String(b.bossKey)
+      : typeof b.bossSession === 'string' && BOSS_SESSION_RE.test(b.bossSession) ? d.bossKeyFor?.(b.bossSession) : undefined;
+    const spec: RunSpec = {
+      requestId: b.requestId || `run-${randomUUID().slice(0, 8)}`, provider, model, prompt, cwd, accountId,
+      mode, ...(dir ? { claudeConfigDir: dir } : {}),
+      ...(codexHome ? { codexHome } : {}),
+      ...(EFFORTS.has(b.effort) ? { effort: b.effort } : {}),
+      ...(b.timeoutMs ? { timeoutMs: Number(b.timeoutMs) } : provider === 'muse' ? { timeoutMs: MUSE_TIMEOUT_MS } : {}),
+      ...(retry ? { retry } : {}),
+      label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),
+      brief: str(b.brief, 200).replace(/\s+/g, ' ').trim() || briefOf(taskText || prompt),
+      ...(b.room ? { room: String(b.room) } : {}), ...(bossKey ? { bossKey } : {}),
+    };
+    const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
+    if (wantsLoop) {
+      if (!d.loops) return bad('loops are not available', 501);
+      const maxTurns = b.maxTurns === undefined ? 8 : Number(b.maxTurns);
+      const stopAtQuota = b.stopAtQuota === undefined ? undefined : Number(b.stopAtQuota);
+      if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 100) return bad('maxTurns must be 1–100');
+      if (stopAtQuota !== undefined && !(stopAtQuota > 0 && stopAtQuota <= 100)) return bad('stopAtQuota must be 1–100');
+      return ok({ loop: d.loops.start(spec, {
+        ...(b.until ? { until: String(b.until) } : {}), ...(b.doneFile ? { doneFile: String(b.doneFile) } : {}),
+        ...(b.doneCmd ? { doneCmd: String(b.doneCmd) } : {}), maxTurns, ...(stopAtQuota !== undefined ? { stopAtQuota } : {}),
+        allowFallback: b.allowFallback === true,
+      }) });
+    }
+    try {
+      return ok({ run: d.runner.start(spec) });
+    } catch (err) {
+      const code = (err as { code?: string; statusCode?: number })?.code;
+      const status = (err as { statusCode?: number })?.statusCode;
+      if (code === 'CIRCUIT_OPEN' || status === 503) {
+        return bad(err instanceof Error ? err.message : String(err), 503);
+      }
+      throw err;
+    }
+  }
+
+  const ideas = d.ideasDir ? createIdeaEngine({
+    dir: d.ideasDir,
+    startRun: async (body) => {
+      const r = await startRun(body);
+      if (r.status !== 200) throw new Error((r.body as { error?: string }).error ?? `run refused (${r.status})`);
+      return (r.body as { run: RunRecord }).run;
+    },
+    waitRun: (id) => d.runner.wait(id),
+    cancelRun: (id) => d.runner.cancel(id),
+  }) : undefined;
+
+  const watch = d.watchDir && d.gh ? createWatchEngine({
+    dir: d.watchDir, gh: d.gh,
+    startRun: async (body) => {
+      const r = await startRun(body);
+      if (r.status !== 200) throw new Error((r.body as { error?: string }).error ?? `run refused (${r.status})`);
+      return (r.body as { run: RunRecord }).run;
+    },
+    waitRun: (id) => d.runner.wait(id),
+  }) : undefined;
+  watch?.start();
+
+  function startIdea(b: Record<string, any>): Res {
+    if (!ideas) return bad('Moonshot is not available', 501);
+    const title = str(b.title, 120).trim(), problem = str(b.problem, 4000).trim();
+    if (!title || !problem) return bad('title and problem are required');
+    const inputs = (Array.isArray(b.participants) ? b.participants : []) as SeatInput[];
+    if (inputs.length < 2 || inputs.length > 6) return bad('a Moonshot session needs 2–6 participants');
+    const toSeat = (inp: SeatInput, taken: Set<string>): IdeaSeat => {
+      const [s] = resolveSeats([inp], taken);
+      const alias = typeof inp === 'string' ? inp : inp.alias;
+      return { id: s.id, name: s.name, provider: s.provider, model: s.model, accountId: s.accountId, ...(alias ? { alias } : {}), ...(s.effort ? { effort: s.effort } : {}) };
+    };
+    let seats: IdeaSeat[], writer: IdeaSeat;
+    try {
+      const taken = new Set<string>();
+      seats = inputs.map((i) => toSeat(i, taken));
+      writer = b.writer ? toSeat(b.writer as SeatInput, new Set()) : (seats.find((x) => x.provider === 'claude') ?? seats[0]);
+    } catch (err) { return bad(err instanceof Error ? err.message : String(err)); }
+    const off = [...seats, writer].find((x) => !d.isEnabled(x.accountId));
+    if (off) return bad(`account ${off.accountId} is switched off`, 409);
+    const badEffort = [...seats, writer].find((x) => x.effort && !EFFORTS.has(x.effort));
+    if (badEffort) return bad(`effort must be one of ${[...EFFORTS].join(', ')}`);
+    const places = (Array.isArray(b.places) ? b.places : []).map((x: unknown) => str(x, 200).trim()).filter(Boolean).slice(0, 12);
+    const collideRounds = b.collideRounds === undefined ? 2 : Number(b.collideRounds);
+    if (!Number.isInteger(collideRounds) || collideRounds < 0 || collideRounds > 3) return bad('collideRounds must be 0–3');
+    const cwd = b.cwd ? resolve(String(b.cwd)) : d.defaultCwd;
+    if (!existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
+    const bossKey = b.bossKey ? String(b.bossKey)
+      : typeof b.bossSession === 'string' && BOSS_SESSION_RE.test(b.bossSession) ? d.bossKeyFor?.(b.bossSession) : undefined;
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+    const s = ideas.start({
+      id: `idea-${stamp}-${randomUUID().slice(0, 4)}`, title, problem, seats, writer, places, web: b.web !== false,
+      collideRounds, cwd, ...(bossKey ? { bossKey } : {}),
+    });
+    return ok({ idea: ideaSummary(s) });
+  }
+
   return async (method: string, path: string, body: unknown, query: Record<string, string>): Promise<Res> => {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
     const seg = path.split('/').filter(Boolean);
@@ -66,6 +213,16 @@ export function createApi(d: ApiDeps) {
       const account = await d.setAccountEnabled(id, b.enabled);
       if (!account) return bad(`account not found: ${id}`, 404);
       return ok({ ok: true, account });
+    }
+
+    // ───── send a boss home (hide it from the board until its chat is used again) ─────
+    if (seg[0] === 'bosses' && seg.length === 3 && seg[2] === 'dismiss' && method === 'POST') {
+      if (!d.dismissBoss) return bad('removing bosses is not available', 503);
+      let key: string;
+      try { key = decodeURIComponent(seg[1]); } catch { return bad('invalid boss id'); }
+      const removed = d.dismissBoss(key);
+      if (removed === null) return bad(`boss not found: ${key}`, 404);
+      return ok({ ok: true, removed });
     }
 
     // ───── open a Claude chat in the VS Code extension ─────
@@ -111,80 +268,48 @@ export function createApi(d: ApiDeps) {
     // ───── runs ─────
     if (seg[0] === 'runs') {
       if (method === 'GET' && seg.length === 1) return ok({ runs: d.runner.list() });
-      if (method === 'POST' && seg.length === 1) {
-        let provider = b.provider as RunProvider | undefined, model = b.model as string | undefined, accountId = b.accountId as string | undefined;
-        if (b.seat) { const [s] = resolveSeats([b.seat]); provider ??= s.provider; model ??= s.model; accountId ??= s.accountId; }
-        if (!provider || !PROVIDERS.has(provider)) return bad(`provider must be one of ${[...PROVIDERS].join(', ')} (or give "seat")`);
-        if (!model) return bad('model is required (or give "seat")');
-        if (b.effort !== undefined && !EFFORTS.has(b.effort)) return bad(`effort must be one of ${[...EFFORTS].join(', ')}`);
-        const cwd = b.cwd ? resolve(b.cwd) : d.defaultCwd;
-        if (!isAbsolute(cwd) || !existsSync(cwd)) return bad(`cwd not found: ${cwd}`);
-        let prompt = typeof b.prompt === 'string' ? b.prompt : '';
-        if (b.taskFile) prompt = `${prompt ? prompt + '\n\n' : ''}Your task (from ${b.taskFile}):\n\n${readCapped(resolve(cwd, b.taskFile), 60_000)}`;
-        if (b.briefFile) prompt = `Team brief (from ${b.briefFile}):\n\n${readCapped(resolve(cwd, b.briefFile), 30_000)}\n\n---\n\n${prompt}`;
-        if (!prompt.trim()) return bad('prompt or taskFile is required');
-        if (b.effort && (provider === 'agy' || provider === 'agy2' || provider === 'cursor')) {
-          const r = applyEffort(model, b.effort, await availableModels(provider, { agy: AGY_BIN, cursor: 'cursor-agent' }));
-          if ('error' in r) return bad(r.error);
-          model = r.model;   // agy/cursor encode effort in the model id (…-high)
-        }
-        accountId ??= DEFAULT_ACCOUNT[provider];
-        if (!d.isEnabled(accountId)) return bad(`account ${accountId} is switched off`, 409);
-        const dir = provider === 'claude' ? d.claudeDirs().get(accountId) : undefined;
-        const codexHome = provider === 'gpt' ? d.codexHomes?.().get(accountId) : undefined;
-        const hasSeat = typeof b.seat === 'string' && b.seat.length > 0;
-        const defaultFallbacks = hasSeat ? (DEFAULT_FALLBACK_SEATS[b.seat] ?? []) : undefined;
-        const retry =
-          b.retry && typeof b.retry === 'object'
-            ? {
-                max: typeof b.retry.max === 'number' ? b.retry.max : 1,
-                ...(Array.isArray(b.retry.fallbackSeats)
-                  ? { fallbackSeats: b.retry.fallbackSeats.map(String) }
-                  : defaultFallbacks
-                    ? { fallbackSeats: defaultFallbacks }
-                    : {}),
-              }
-            : hasSeat
-              ? { max: 1, fallbackSeats: defaultFallbacks ?? [] }
-              : undefined;
-        const spec: RunSpec = {
-          requestId: b.requestId || `run-${randomUUID().slice(0, 8)}`, provider, model, prompt, cwd, accountId,
-          mode: b.mode === 'text' ? 'text' : 'tools', ...(dir ? { claudeConfigDir: dir } : {}),
-          ...(codexHome ? { codexHome } : {}),
-          ...(EFFORTS.has(b.effort) ? { effort: b.effort } : {}),
-          ...(b.timeoutMs ? { timeoutMs: Number(b.timeoutMs) } : {}),
-          ...(retry ? { retry } : {}),
-          label: b.label || (b.taskFile ? basename(b.taskFile).replace(/\.md$/, '') : `${provider} run`),
-          ...(b.room ? { room: String(b.room) } : {}), ...(b.bossKey ? { bossKey: String(b.bossKey) } : {}),
-        };
-        const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
-        if (wantsLoop) {
-          if (!d.loops) return bad('loops are not available', 501);
-          const maxTurns = b.maxTurns === undefined ? 8 : Number(b.maxTurns);
-          const stopAtQuota = b.stopAtQuota === undefined ? undefined : Number(b.stopAtQuota);
-          if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 100) return bad('maxTurns must be 1–100');
-          if (stopAtQuota !== undefined && !(stopAtQuota > 0 && stopAtQuota <= 100)) return bad('stopAtQuota must be 1–100');
-          return ok({ loop: d.loops.start(spec, {
-            ...(b.until ? { until: String(b.until) } : {}), ...(b.doneFile ? { doneFile: String(b.doneFile) } : {}),
-            ...(b.doneCmd ? { doneCmd: String(b.doneCmd) } : {}), maxTurns, ...(stopAtQuota !== undefined ? { stopAtQuota } : {}),
-            allowFallback: b.allowFallback === true,
-          }) });
-        }
-        try {
-          return ok({ run: d.runner.start(spec) });
-        } catch (err) {
-          const code = (err as { code?: string; statusCode?: number })?.code;
-          const status = (err as { statusCode?: number })?.statusCode;
-          if (code === 'CIRCUIT_OPEN' || status === 503) {
-            return bad(err instanceof Error ? err.message : String(err), 503);
-          }
-          throw err;
-        }
-      }
+      if (method === 'POST' && seg.length === 1) return startRun(b);
       const run = d.runner.get(seg[1]);
       if (!run) return bad('run not found', 404);
       if (method === 'GET' && seg.length === 2) return ok({ run: query.wait ? await d.runner.wait(run.id) : run });
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.runner.cancel(run.id) });
+    }
+
+    // ───── Moonshot (idea sessions) ─────
+    if (seg[0] === 'ideas') {
+      if (!ideas) return bad('Moonshot is not available', 501);
+      if (method === 'GET' && seg.length === 1) return ok({ ideas: ideas.list().map(ideaSummary), active: ideas.active() });
+      if (method === 'POST' && seg.length === 1) return startIdea(b);
+      const s = ideas.get(seg[1] ?? '');
+      if (!s) return bad('idea session not found', 404);
+      if (method === 'GET' && seg.length === 2) return ok({ idea: { ...ideaSummary(s), problem: s.config.problem, places: s.config.places, outcome: s.outcome ?? null } });
+      if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: ideas.cancel(s.config.id) });
+    }
+
+    // ───── Watchtower (always-on watchers) ─────
+    if (seg[0] === 'watch') {
+      if (!watch) return bad('the Watchtower is not available', 501);
+      if (method === 'GET' && seg.length === 1) return ok(watch.summary());
+      if (method === 'POST' && seg.length === 2 && seg[1] === 'check') {
+        if (b.watcher !== 'github' && b.watcher !== 'stale') return bad('watcher must be "github" or "stale"');
+        await watch.checkNow(b.watcher);
+        return ok({ ok: true });
+      }
+      if (method === 'POST' && seg.length === 4 && seg[1] === 'cards') {
+        let id: string;
+        try { id = decodeURIComponent(seg[2]); } catch { return bad('invalid card id'); }
+        try {
+          if (seg[3] === 'wake') return ok({ ok: true, card: watch.startWake(id) });
+          if (seg[3] === 'dismiss') { watch.dismiss(id, b.mute === true); return ok({ ok: true }); }
+          if (seg[3] === 'sent') {
+            if (typeof b.bossKey !== 'string' || !b.bossKey) return bad('bossKey is required');
+            return ok({ ok: true, card: watch.markSent(id, b.bossKey.slice(0, 200)) });
+          }
+        } catch (err) {
+          const e = err as Error & { status?: number };
+          return bad(e.message, e.status ?? 400);
+        }
+      }
     }
 
     // ───── loops ─────

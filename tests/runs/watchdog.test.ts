@@ -263,6 +263,30 @@ describe('run watchdog', () => {
     }
   });
 
+  it('does not flag web searching, or any tool use in research mode, as spinning', async () => {
+    const dir = makeTempDir();
+    const toolLines = (name: string, key: string) => Array.from({ length: 30 }, (_, i) =>
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: { [key]: `q${i}` } }] } }));
+    const run = async (id: string, mode: 'tools' | 'research', name: string, key: string) => {
+      const lines = [JSON.stringify({ type: 'system', subtype: 'init', session_id: id }), ...toolLines(name, key),
+        JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })];
+      const script = writeScript(dir, `${id}.mjs`, `for (const l of ${JSON.stringify(lines)}) console.log(l);`);
+      const runner = createRunner({ home: '/home/tester', buildArgv: () => ({ cmd: process.execPath, args: [script], env: {} }) });
+      let spun = false;
+      runner.onUpdate((r) => { if (r.flags?.spinning) spun = true; });
+      try {
+        runner.start(makeSpec({ requestId: id, mode }));
+        assert.equal((await runner.wait(id)).status, 'done');
+        return spun;
+      } finally {
+        await runner.shutdown();
+      }
+    };
+    assert.equal(await run('web-1', 'tools', 'WebSearch', 'query'), false);
+    assert.equal(await run('research-1', 'research', 'Read', 'file_path'), false);
+    assert.equal(await run('tools-1', 'tools', 'Read', 'file_path'), true);
+  });
+
   it('detects spinning on repeated tool calls and 25+ non-edit tools without killing', async () => {
     const dir = makeTempDir();
     const lines = [

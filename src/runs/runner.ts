@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { briefOf } from './brief.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -47,6 +48,8 @@ const FIRST_PROGRESS_KINDS = new Set<StreamUpdate['kind']>([
   'text.delta',
   'usage',
 ]);
+
+const WEB_TOOL_RE = /web_?search|web_?fetch|search_web|read_url|fetch_url|browse/i;
 
 function isEditOrWriteTool(name: string, summary: string): boolean {
   const n = name.toLowerCase();
@@ -348,7 +351,7 @@ export const createRunner: CreateRunner = ({
     const { prompt, ...restSpec } = spec;
     const record: RunRecord = {
       id: spec.requestId,
-      spec: { ...restSpec, promptChars: prompt.length },
+      spec: { ...restSpec, brief: restSpec.brief || briefOf(prompt), promptChars: prompt.length },
       status: 'running',
       phase: 'starting',
       startedAt: now(),
@@ -719,7 +722,8 @@ export const createRunner: CreateRunner = ({
           recentToolSummaries.push(toolSummary);
           if (recentToolSummaries.length > 12) recentToolSummaries.shift();
           const isEdit = isEditOrWriteTool(toolName, toolSummary);
-          if (isEdit) {
+          // searching and reading the web is the job of a research run, not a sign of being stuck
+          if (isEdit || spec.mode !== 'tools' || WEB_TOOL_RE.test(toolName)) {
             consecutiveNonEditTools = 0;
           } else {
             consecutiveNonEditTools += 1;

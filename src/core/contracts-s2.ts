@@ -41,6 +41,7 @@ export interface RunSpec {
   toolStallMs?: number;              // default 10 min; no progress while tool in flight → phase "stalled"
   retry?: RunRetrySpec;              // default max 1, no fallback
   label?: string;                    // display name in the city
+  brief?: string;                    // one line on what the run was asked to do (board); derived from the prompt when absent
   bossKey?: string; room?: string;   // city placement (passed through, not interpreted by the runner)
   keepSession?: boolean;             // claude: keep the session on disk so a later turn can resume it
   resumeSessionId?: string;          // continue this provider session instead of starting a new one

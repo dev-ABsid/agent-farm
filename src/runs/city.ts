@@ -50,7 +50,7 @@ export function runToAgent(prev: AgentRecord | undefined, run: RunRecord, u: Str
     isBoss: false, ...(run.spec.bossKey ? { bossKey: run.spec.bossKey } : {}),
     name: run.spec.label || `${run.spec.provider}-${run.id.slice(-4)}`, model: run.spec.model, cwd: run.spec.cwd,
     status, statusSince: prev && prev.status === status ? prev.statusSince : now, lastEventAt: now, lastEventTs: now,
-    task: run.spec.label, ...(lastTool ? { lastTool } : {}), files, tokens: { ...run.tokens }, ended,
+    task: run.spec.brief || run.spec.label, ...(lastTool ? { lastTool } : {}), files, tokens: { ...run.tokens }, ended,
     ...(run.spec.room ? { room: run.spec.room } : {}), runId: run.id, agentType: 'run',
   };
 }

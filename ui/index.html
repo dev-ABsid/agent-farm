@@ -26,6 +26,9 @@
 })();</script>
 <script src="characters.js"></script>
 <script src="markdown.js"></script>
+<script src="moonshot.js"></script>
+<link rel="stylesheet" href="watchtower.css">
+<script src="watchtower.js"></script>
 <script src="use-score.js"></script>
 <!--
   AGENT FARM — city view (design mockup, demo data). Character art lives in characters.js.
@@ -43,7 +46,7 @@
     { "type": "feed",           "kind": "dispatch|done|handoff|warn|error|info|pods|meet", "text": "..." }
     { "type": "handoff",        "from": "dev-1", "to": "lab", "label": "PR #128", "account": "codex-1" }
 
-  rooms: research | dev-1 | lab | dev-2 (8 spots each) · meeting (2 round tables × 4) · pods (8 sleep pods)
+  rooms: research | dev-1 | lab | moonshot (8 spots each) · meeting (2 round tables × 4) · pods (8 sleep pods)
   Boss Room holds up to 3 bosses. Only the MAIN account is wired (to the Boss Room); backups feed the main grid.
 -->
 <style>
@@ -56,7 +59,7 @@
   --text:#e8ecff; --muted:#8b94bb; --dim:#566089;
   --claude:#ff8a5c; --codex:#34e0a8; --cursor:#7fb0ff; --agy:#b98cff; --mirai:#2fd6c3; --gpt:#9be15d; --muse:#ff7ab6;
   --use5h:#b38cff; --useWk:#34e0a8; --use80:#ffb547; --use90:#ff4f6d;  /* usage colors: same for every account */
-  --boss:#ffcf5a; --dev:#4cc9ff; --lab:#ff5cc8; --res:#c3a6ff; --pod:#9f8cff; --meet:#ffd27a;
+  --boss:#ffcf5a; --dev:#4cc9ff; --lab:#ff5cc8; --res:#c3a6ff; --pod:#9f8cff; --meet:#ffd27a; --moon:#8fe36b; --watch:#9fdcec;
   --ok:#34e0a8; --warn:#ffb547; --bad:#ff4f6d; --think:#b38cff; --idle:#566089;
   --font:"Space Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;
   --fun:"Fredoka","Space Grotesk",system-ui,sans-serif;
@@ -336,12 +339,27 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .room.lit .plaque{box-shadow:0 0 10px -4px var(--racc)}
 .room-h{display:flex;align-items:center;gap:7px;padding:2px 2px 2px;min-height:18px}
 .room-h .occ{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap}
+/* Moonshot: the current idea session in one line, one sticky note per idea (colour = round), click for the document */
+.ms-st{display:flex;align-items:center;gap:6px;min-width:0;max-width:calc(100% - 34px);overflow:hidden;padding:1px 7px 1px 5px;border-radius:7px;border:1px solid color-mix(in srgb,var(--moon) 35%,transparent);background:color-mix(in srgb,var(--moon) 7%,transparent);color:var(--text);font:600 10.5px/1.4 var(--font);cursor:pointer}
+.ms-st:hover{border-color:var(--moon)}
+.ms-st .ms-t{display:none}
+.ms-st .ms-ph{color:var(--muted);font-weight:500;white-space:nowrap}
+.ms-notes{display:flex;align-items:center;gap:2px;flex:none}
+.ms-notes i{width:5px;height:5px;border-radius:1px;background:var(--res);opacity:.85;animation:fade-in .4s ease-out}
+.ms-notes i.c{background:var(--moon)}.ms-notes i.w{background:var(--boss)}
+.ms-notes small{font:600 9px/1 var(--mono);color:var(--muted);margin-left:2px}
+.ms-doc .modal-card{width:min(860px,100%)}
+.ms-doc .ms-meta{color:var(--muted);font-size:12px;margin-top:2px}
+.ms-doc .ms-steps{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}
+.ms-doc .ms-steps span{padding:2px 8px;border-radius:999px;border:1px solid var(--line-2);color:var(--muted);font-size:11.5px}
+.ms-doc .ms-steps span.on{border-color:var(--moon);color:var(--text)}.ms-doc .ms-steps span.done{color:var(--text)}
+.ms-doc .md{font-size:13.5px;line-height:1.5;color:var(--text)}
 .lamp{flex:none;width:7px;height:7px;border-radius:50%;background:var(--dim)}
 .room.powered .lamp{background:var(--racc);box-shadow:0 0 6px color-mix(in srgb,var(--racc) 40%,transparent)}
 .slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:1fr;gap:0 4px;flex:1}
 
 .room::after{content:"";position:absolute;inset:7px;border:1px dashed rgba(140,170,255,.11);border-radius:11px;pointer-events:none;z-index:0}
-.room .slots .slot{--artw:clamp(36px,4.2vh,62px)}
+.room .slots .slot{--artw:clamp(36px,4.2vh,62px);align-self:start;padding-bottom:6px}
 .room .slots .slot .art{z-index:2}
 .room .slots .slot::after{content:"";position:absolute;left:50%;top:calc(10px + var(--artw) * .74);width:min(78%,96px);height:11px;transform:translateX(-50%);border-radius:5px 5px 3px 3px;
   background:linear-gradient(180deg,#232a5c,#161b44);box-shadow:0 6px 10px -6px #000,inset 0 1px 0 rgba(255,255,255,.08);z-index:1;pointer-events:none}
@@ -349,8 +367,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   background:#1a2050;border:1px solid #2c3470;z-index:1;pointer-events:none;transition:background .4s,box-shadow .4s}
 .room .slots .slot:not(.empty):not(.away)::before{background:color-mix(in srgb,var(--racc) 38%,#1a2050);box-shadow:0 0 8px color-mix(in srgb,var(--racc) 40%,transparent)}
 .slot{--acc:var(--idle);--team:transparent;position:relative;border-radius:12px;padding:10px 2px 2px;text-align:center;cursor:pointer;transition:background .2s;min-width:0}
-.slot:hover,.slot.hl{background:color-mix(in srgb,var(--acc) 12%,transparent)}
-.slot.thl,.mseat.thl,.pod.thl{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--team) 65%,transparent);background:color-mix(in srgb,var(--team) 10%,transparent)}
+.slot:hover,.slot.hl{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+.slot.thl,.mseat.thl,.pod.thl{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--team) 40%,transparent);background:color-mix(in srgb,var(--team) 5%,transparent)}
 .slot.empty,.slot.away{cursor:default}
 .slot.empty:hover{background:none}
 .art{position:relative;width:100%;max-width:clamp(36px,4.2vh,62px);margin:0 auto;animation:wander var(--wd,9s) ease-in-out infinite alternate}
@@ -451,6 +469,20 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .seat.boss-of .bchar::after{content:"";position:absolute;left:12%;right:12%;bottom:-6px;height:12px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--team) 50%,transparent),transparent);animation:fade-in .3s ease-out;pointer-events:none}
 @keyframes boss-hop{0%{transform:none}35%{transform:translateY(-8%) scale(1.04)}70%{transform:translateY(1%) scale(1.02,.98)}100%{transform:none}}
 .pod.boss-of{border-color:var(--team);box-shadow:0 0 22px -6px var(--team)}
+/* send a boss home: a small door shows on hover and swings open; on click the boss shrinks out through it and it shuts */
+.go-home{position:absolute;top:6px;right:7px;z-index:3;width:18px;height:22px;padding:0;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .18s;perspective:50px;
+  border:1.5px solid color-mix(in srgb,var(--team) 70%,transparent);border-bottom-width:2.5px;border-radius:7px 7px 2px 2px;
+  background:radial-gradient(circle at 50% 70%,var(--boss),color-mix(in srgb,var(--boss) 25%,transparent) 75%)}
+.seat:hover .go-home,.pod:hover .go-home,.go-home:focus-visible,.going-home .go-home{opacity:1;pointer-events:auto}
+.gh-door{position:absolute;inset:0;border-radius:5px 5px 1px 1px;background:color-mix(in srgb,var(--team) 45%,var(--bg));transform-origin:left center;transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.gh-door::after{content:"";position:absolute;right:2px;top:52%;width:3px;height:3px;border-radius:50%;background:var(--boss)}
+.go-home:hover .gh-door,.go-home:focus-visible .gh-door{transform:rotateY(-62deg)}
+.going-home .gh-door{animation:gh-door .8s ease-in-out forwards}
+.going-home .bchar,.going-home .pod-art{animation:gh-leave .5s .12s cubic-bezier(.5,0,.8,.4) forwards;pointer-events:none}
+@keyframes gh-door{0%,72%{transform:rotateY(-70deg)}100%{transform:none}}
+@keyframes gh-leave{to{transform:translate(var(--gx,40px),var(--gy,-20px)) scale(.12) rotate(-12deg);opacity:0}}
+.pod .go-home{top:13px;right:9px;width:14px;height:17px}
+.seat:hover .plate,.seat:focus-within .plate{padding-right:20px}
 .roads{position:absolute;inset:0;width:100%;height:100%;z-index:1;overflow:visible;pointer-events:none}
 .road-kerb{fill:none;stroke:rgba(140,158,210,.34);stroke-width:28;stroke-linecap:butt;stroke-linejoin:miter}
 .road-pave{fill:none;stroke:#232a52;stroke-width:24;stroke-linecap:butt;stroke-linejoin:miter}
@@ -715,17 +747,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 /* ================= themes (pitch = default, midnight, disco) ================= */
 :root{--font:"Atkinson Hyperlegible Next",system-ui,sans-serif;--fun:"Chakra Petch","Atkinson Hyperlegible Next",sans-serif;--mono:"Atkinson Hyperlegible Mono",ui-monospace,monospace}
-html[data-theme=pitch]{--bg:#000;--sky-1:#000;--sky-2:#000;--sky-3:#000;--sky-4:#000;--panel:#0a0a0a;--line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.16);
+html[data-theme=pitch]{--watch:#a9cdd6;--bg:#000;--sky-1:#000;--sky-2:#000;--sky-3:#000;--sky-4:#000;--panel:#0a0a0a;--line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.16);
   --text:#f6f2e8;--muted:#a39f95;--dim:#5e5b56;--s1:#0a0a0a;--s2:#000;--s3:#151515;--s4:#0c0c0c;--dot:rgba(255,255,255,.05);--cardbg:#000;--edge:rgba(255,255,255,.11);--gl:45%}
-html[data-theme=midnight]{--bg:#0b0b0a;--sky-1:#0b0b0a;--sky-2:#0e0e0d;--sky-3:#121110;--sky-4:#141312;--panel:#1a1918;--line:rgba(251,241,199,.08);--line-2:rgba(251,241,199,.15);
+html[data-theme=midnight]{--watch:#a3c7c1;--bg:#0b0b0a;--sky-1:#0b0b0a;--sky-2:#0e0e0d;--sky-3:#121110;--sky-4:#141312;--panel:#1a1918;--line:rgba(251,241,199,.08);--line-2:rgba(251,241,199,.15);
   --text:#fbf1c7;--muted:#a89984;--dim:#6f655c;--s1:#1a1918;--s2:#121110;--s3:#26231f;--s4:#1d1c1a;--dot:rgba(251,241,199,.06);--cardbg:linear-gradient(180deg,#1d1c1a,#161514);--edge:rgba(251,241,199,.08);--gl:55%}
 html[data-theme=pitch],html[data-theme=midnight]{--claude:#fe8019;--codex:#8ec07c;--cursor:#83a598;--agy:#d3869b;--mirai:#8ec07c;--gpt:#b8bb26;--muse:#f28fad;
-  --use5h:#fabd2f;--useWk:#8ec07c;--use80:#fe8019;--use90:#fb4934;--boss:#fabd2f;--dev:#83a598;--lab:#d3869b;--res:#8ec07c;--pod:#c4a7e7;--meet:#fe8019;
+  --use5h:#fabd2f;--useWk:#8ec07c;--use80:#fe8019;--use90:#fb4934;--boss:#fabd2f;--dev:#83a598;--lab:#d3869b;--res:#8ec07c;--pod:#c4a7e7;--meet:#fe8019;--moon:#b8bb26;
   --ok:#8ec07c;--warn:#fabd2f;--bad:#fb4934;--think:#d3869b;--idle:#7c6f64;--sign:#fabd2f}
-html[data-theme=disco]{--bg:#120822;--sky-1:#2a0f45;--sky-2:#1b0b2e;--sky-3:#170a29;--sky-4:#120822;--panel:#22123a;--line:rgba(255,170,235,.12);--line-2:rgba(255,170,235,.22);
+html[data-theme=disco]{--watch:#8fa8ff;--bg:#120822;--sky-1:#2a0f45;--sky-2:#1b0b2e;--sky-3:#170a29;--sky-4:#120822;--panel:#22123a;--line:rgba(255,170,235,.12);--line-2:rgba(255,170,235,.22);
   --text:#fff3fb;--muted:#c0a6d9;--dim:#7f6599;--s1:#24133d;--s2:#180b2b;--s3:#301b4f;--s4:#22123a;--dot:rgba(255,170,235,.08);--cardbg:linear-gradient(160deg,#2a1647,#1c0f31);--edge:rgba(255,110,199,.16);--gl:55%;
   --claude:#ff9f5a;--codex:#5ef2c6;--cursor:#6ec8ff;--agy:#c79bff;--mirai:#5ef2c6;--gpt:#b6f36a;--muse:#ff6ec7;
-  --use5h:#ff6ec7;--useWk:#5ef2c6;--use80:#ffd166;--use90:#ff5c7a;--boss:#ffd166;--dev:#6ec8ff;--lab:#ff6ec7;--res:#c79bff;--pod:#b6f36a;--meet:#ff9f5a;
+  --use5h:#ff6ec7;--useWk:#5ef2c6;--use80:#ffd166;--use90:#ff5c7a;--boss:#ffd166;--dev:#6ec8ff;--lab:#ff6ec7;--res:#c79bff;--pod:#b6f36a;--meet:#ff9f5a;--moon:#7dffb0;
   --ok:#5ef2c6;--warn:#ffd166;--bad:#ff5c7a;--think:#c79bff;--idle:#7f6599;--sign:#ffd166}
 html[data-theme] body{background:var(--bg)}
 html[data-theme] .city{filter:none}
@@ -904,6 +936,11 @@ html[data-theme] .table{background:radial-gradient(70% 45% at 50% 56%,color-mix(
     <div class="theme-seg" id="theme-seg" role="radiogroup" aria-label="Theme"></div>
     <span class="mode" id="mode">DEMO</span>
     <span class="clock" id="clock"></span>
+    <button class="tb-btn wt-switch" id="wt-switch" type="button" aria-pressed="false" title="Go to the Watchtower (B)">
+      <span class="wt-sw-opt farm"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4v6.3h-11z"/><path d="M6.3 13.5V9.8h3.4v3.7"/></svg>Farm</span>
+      <span class="wt-sw-opt tower"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.3 2.6h3.4v2.6H6.3zM5.2 5.2h5.6M6.4 5.2l-1 8.3h5.2l-1-8.3M3.6 13.5h8.8"/><path d="M11.4 3.4l2.6-.9M11.4 4.6l2.6.9" opacity=".7"/></svg>Watchtower</span>
+      <span class="bn" id="wt-switch-n"></span>
+    </button>
     <button class="tb-btn" id="pick-btn" title="Choose characters">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8.5" r="5.5"/><circle cx="6" cy="8" r=".8" fill="currentColor"/><circle cx="10" cy="8" r=".8" fill="currentColor"/><path d="M6.3 10.6q1.7 1.3 3.4 0" stroke-linecap="round"/></svg>Characters</button>
     <button class="tb-btn" id="meet-btn" title="Meeting chat"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" stroke-linejoin="round"/></svg>Meeting<span class="bn" id="meet-n"></span></button>
@@ -970,6 +1007,7 @@ html[data-theme] .table{background:radial-gradient(70% 45% at 50% 56%,color-mix(
           <div class="rooms" id="rooms"></div>
         </div>
       </div>
+      <section class="watchtower" id="watchtower" aria-label="Watchtower"></section>
     </div>
     <div class="ground"></div>
     <svg class="wires" id="wires" aria-hidden="true"></svg>
@@ -1090,17 +1128,17 @@ const ROOMS = [
   { id: "research", name: "Research & Review", role: "research", gear: "research", accent: "var(--res)", top: `<svg class="rt rt-dish" style="right:14%" viewBox="0 0 34 34"><path d="M4 18 A13 13 0 0 0 26 4 Z" fill="#232a5a" stroke="#c3a6ff" stroke-opacity=".5"/><path d="M15 11 L24 4" stroke="#c3a6ff" stroke-width="1.5"/><circle cx="25" cy="3.5" r="2" fill="#c3a6ff"/><path d="M14 18 L12 34 M14 18 L18 34" stroke="#39427a" stroke-width="2"/></svg><div class="rt rt-ac" style="right:16%"></div>` },
   { id: "dev-1", name: "Development", role: "dev", gear: "dev", accent: "var(--dev)", top: `<div class="rt rt-crane" style="right:34%"></div><div class="rt rt-ac" style="right:10%"></div>` },
   { id: "lab", name: "Testing Lab", role: "test", gear: "test", accent: "var(--lab)", top: `<div class="rt rt-dome" style="right:10%"></div>` },
-  { id: "dev-2", name: "Development 2", role: "dev", gear: "dev", accent: "var(--dev)", top: `<div class="rt rt-tank" style="right:36%"></div><div class="rt rt-ac" style="right:20%"></div><div class="rt rt-ac" style="right:7%"></div>` },
+  { id: "moonshot", name: "Moonshot", role: "research", gear: "research", accent: "var(--moon)", top: `<div class="rt rt-tank" style="right:36%"></div><div class="rt rt-ac" style="right:20%"></div><div class="rt rt-ac" style="right:7%"></div>` },
 ];
 const ROOM = Object.fromEntries(ROOMS.map(r => [r.id, r]));
 ROOM.meeting = { id: "meeting", name: "Meeting Room", role: null };
 ROOM.pods = { id: "pods", name: "Sleep Pods", role: null };
-const ROOM_ORDER = ["research", "dev-1", "lab", "meeting", "dev-2", "pods"];   // dev rooms stacked in the middle column
+const ROOM_ORDER = ["research", "dev-1", "lab", "meeting", "moonshot", "pods"];
 const CODE_ICO = `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4"/></svg>`;
 const ROOM_ICON = {
   research: `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>`,
   "dev-1": CODE_ICO,
-  "dev-2": CODE_ICO,
+  moonshot: `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8c2.2 1.6 3.2 3.9 3 6.9l-1.6 2.2H6.6L5 8.7c-.2-3 .8-5.3 3-6.9z"/><circle cx="8" cy="6.3" r="1.2"/><path d="M5.6 9.6L3.6 11.4l1.6.4M10.4 9.6l2 1.8-1.6.4M7.2 12.9L8 14.4l.8-1.5"/></svg>`,
   lab: `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5h4M6.8 2.5v3.6L3.6 12a1.2 1.2 0 0 0 1.1 1.7h6.6a1.2 1.2 0 0 0 1.1-1.7L9.2 6.1V2.5"/></svg>`,
   meeting: `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h8v5.5h-4.5l-2 1.8v-1.8h-1.5z"/><path d="M10.5 6.5h3v5h-1.5v1.5l-1.8-1.5h-3.2"/></svg>`,
   pods: `<svg class="plaque-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 9.8A4.8 4.8 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3z"/></svg>`,
@@ -1293,10 +1331,10 @@ function moveAgent(a, room) {
   ["atlas", "Atlas", "boss-1", "dev-1", "claude-b", "sonnet-5.5", "thinking", "Refactor cart state into a single store", 22, 8, ""],
   ["bolt", "Bolt", "boss-1", "dev-1", "codex-2", "codex", "waiting", "Stripe webhook handler + signature verification", 55, 19, ""],
   ["nova", "Nova", "boss-1", "dev-1", "claude-a", "sonnet-5.5", "working", "Shipping-rate calculator service", 33, 7, "Read src/shipping/rates.ts"],
-  ["rook", "Rook", "boss-2", "dev-2", "codex-1", "codex", "working", "Search index schema + backfill job", 18, 4, "Grep \"tsvector\""],
-  ["juno", "Juno", "boss-1", "dev-2", "cursor", "cursor-agent", "done", "Tax line items in cart summary", 100, 21, ""],
-  ["kit", "Kit", "boss-2", "dev-2", "codex-2", "codex", "working", "Typeahead API with prefix cache", 47, 12, "Edit src/search/typeahead.ts"],
-  ["hex", "Hex", "boss-3", "dev-2", "codex-1", "codex", "working", "Runner config + secrets for new CI", 36, 9, "Edit .ci/runners.yml"],
+  ["rook", "Rook", "boss-2", "moonshot", "codex-1", "codex", "working", "Search index schema + backfill job", 18, 4, "Grep \"tsvector\""],
+  ["juno", "Juno", "boss-1", "moonshot", "cursor", "cursor-agent", "done", "Tax line items in cart summary", 100, 21, ""],
+  ["kit", "Kit", "boss-2", "moonshot", "codex-2", "codex", "working", "Typeahead API with prefix cache", 47, 12, "Edit src/search/typeahead.ts"],
+  ["hex", "Hex", "boss-3", "moonshot", "codex-1", "codex", "working", "Runner config + secrets for new CI", 36, 9, "Edit .ci/runners.yml"],
   ["scout", "Scout", "boss-1", "research", "claude-b", "sonnet-5.5", "working", "Map payment flow across services/orders and services/billing", 80, 22, "Grep \"createIntent\""],
   ["lens", "Lens", "boss-1", "research", "claude-a", "opus-5.5", "working", "Review PR #128 — cart totals & rounding", 30, 6, "Read PR #128 diff"],
   ["sage", "Sage", "boss-2", "research", "claude-a", "sonnet-5.5", "thinking", "ADR: Postgres FTS vs Elastic", 12, 3, ""],
@@ -1371,14 +1409,44 @@ async function openClaudeChat(b) {
   openExternal(url);
 }
 
+const GO_HOME = `<button class="go-home" title="Send home: hides this chat from the board until you use it again" aria-label="Send this boss home"><i class="gh-door"></i></button>`;
+// Drops a boss from the board; farmd also ignores its stray events until the user types in that chat again.
+async function sendBossHome(id, root) {
+  if (!bossById(id) || root?.classList.contains("going-home")) return;
+  const t0 = now(), anim = !!root && canAnimate();
+  if (anim) {
+    const ch = root.querySelector(".bchar,.pod-art"), door = root.querySelector(".go-home");
+    if (ch && door) {
+      const c = ch.getBoundingClientRect(), d = door.getBoundingClientRect();
+      root.style.setProperty("--gx", `${d.left + d.width / 2 - c.left - c.width / 2}px`);
+      root.style.setProperty("--gy", `${d.top + d.height / 2 - c.top - c.height / 2}px`);
+    }
+    root.classList.add("going-home");
+  }
+  const title = bossTitle(bossById(id), 40);
+  if (LIVE) {
+    let err = "";
+    try {
+      const r = await fetch(`/api/bosses/${encodeURIComponent(id)}/dismiss`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      if (!r.ok) err = (await r.json().catch(() => ({}))).error || `HTTP ${r.status}`;
+    } catch (e) { err = e.message; }
+    if (err) { root?.classList.remove("going-home"); toast(`Could not send it home: ${err}`); return; }
+  }
+  if (anim) await new Promise(res => setTimeout(res, Math.max(0, 780 - (now() - t0))));
+  removeFarmAgent(id);
+  pushFeed("pods", `<b>${esc(title)}</b> went home`);
+  renderAll();
+}
+
 function createSeatEl(bossId) {
   const el = document.createElement("div");
   el.className = "seat";
   el.dataset.bossId = bossId;
   el.innerHTML = `<div class="seat-in"><div class="stage"><div class="chair-wrap"></div><div class="bchar"></div></div>
     <div class="seat-info"><div class="plate"><i class="bdot"></i><b></b><span></span></div><div class="bproj"></div><div class="bobj"></div><ol class="plan"></ol></div>
-    <div class="bsay"><span></span></div><div class="bqueue"></div></div>`;
+    <div class="bsay"><span></span></div><div class="bqueue"></div></div>${GO_HOME}`;
   el.addEventListener("click", () => { if (bossById(bossId)) openDrawer(bossId); });
+  $(".go-home", el).addEventListener("click", ev => { ev.stopPropagation(); sendBossHome(bossId, el); });
   $(".plate b", el).addEventListener("click", ev => { const b = bossById(bossId); if (!claudeChatLink(b)) return; ev.stopPropagation(); openClaudeChat(b); });
   el.addEventListener("mouseenter", () => { if (bossById(bossId)) highlightTeam(bossId); });
   el.addEventListener("mouseleave", () => highlightTeam(null));
@@ -1398,7 +1466,7 @@ function buildCity() {
     if (ROOM[id].gear) {
       const r = ROOM[id];
       el.style.setProperty("--racc", r.accent);
-      el.innerHTML = `<div class="rooftop">${r.top}</div>${plaqueHTML(id)}<div class="room-h"><span class="occ" id="occ-${id}"></span></div><div class="slots" id="slots-${id}"></div><div class="door"></div>`;
+      el.innerHTML = `<div class="rooftop">${r.top}</div>${plaqueHTML(id)}<div class="room-h">${id === "moonshot" ? `<button class="ms-st" id="ms-st" hidden></button>` : ""}<span class="occ" id="occ-${id}"></span></div><div class="slots" id="slots-${id}"></div><div class="door"></div>`;
       wrap.appendChild(el);
       const slots = $(`#slots-${id}`, el);
       for (let i = 0; i < SLOTS; i++) {
@@ -1450,6 +1518,7 @@ function fillCells(cells, used) {
   cells.forEach((c, i) => { const lit = i < full, pt = i === full && part > 0; c.classList.toggle("lit", lit); c.classList.toggle("edge", lit && i === full - 1 && !part); c.classList.toggle("part", pt); if (pt) c.style.setProperty("--pf", `${part * 10}%`); });
 }
 function resetWhen(ms) { const t = now() + ms; return ms < 20 * HR ? hhmm(t).replace(/\s?(AM|PM)$/, '<span class="ap">$1</span>') : ms < 6.5 * DAY ? new Date(t).toLocaleDateString([], { weekday: "short" }) : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" }); }
+const resetAtText = ms => { const t = new Date(now() + ms); return `${t.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}, ${hhmm(t)}`; };
 function setHTML(el, html) { if (el && el._h !== html) { el._h = html; el.innerHTML = html; } }
 /* ---- best backup cell to use now: the scoring lives in use-score.js (shared with the skill's status.mjs) ---- */
 function renderUseNext() {
@@ -1461,6 +1530,8 @@ function renderUseNext() {
     e.rank.title = on ? `Best to use now: ${Math.round(best.wk)}% of ${best.lg.label} left, ${best.lg.noReset ? "no reset" : `resets in ${fmtDur(best.lg.resetAt - now())}`} (~${Math.round(best.perDay)}% per day to spend)${best.five ? `, 5h window ${Math.round(best.hr)}% left` : ""}` : "";
   }
 }
+// model-scoped weekly limits (e.g. Fable) get their own row on Claude backup cells; kept out of acc.meters so "★ best" scoring ignores them
+const extraMeters = acc => acc.provider === "claude" ? acc.scoped || [] : [];
 function buildAccounts() {
   $("#main-accounts").innerHTML = ""; $("#small-accounts").innerHTML = "";
   state.accounts.sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0) || ACC_RANK(a.id) - ACC_RANK(b.id) || a.id.localeCompare(b.id));
@@ -1480,11 +1551,12 @@ function buildAccounts() {
         hr: $(".hr", el), hl: $(".hr-l", el), hd: null, breaker: $(".breaker", el) };
       $("#main-accounts").appendChild(el);
     } else {
+      const rows = [...acc.meters.map(m => [m.key, m.label]), ...extraMeters(acc).map((w, i) => [`x${i}`, w.label])];
       el.innerHTML = `<div class="pb-top"><i class="pb-dot"></i><b>${esc(acc.label)}</b><span class="plan">${esc(acc.plan || "")}</span><span class="pb-rank"></span><button class="breaker on" title="Breaker"></button></div>
-        <div class="pb-meters">${acc.meters.map((m, mi) => `<div class="pb-row" data-m="${m.key}"><span class="pb-lab"><b>${esc(shortMeter(m.label))}</b><em></em></span><div class="pb-bat"><div class="pb-shell" style="--sd:${(Math.random() * 3).toFixed(2)}s">${pgCells(10, mi * .1, false)}</div><span class="pb-nub"></span></div><span class="pb-r"></span></div>`).join("")}</div>
+        <div class="pb-meters">${rows.map(([key, label], mi) => `<div class="pb-row" data-m="${key}"><span class="pb-lab"><b>${esc(shortMeter(label))}</b><em></em></span><div class="pb-bat"><div class="pb-shell" style="--sd:${(Math.random() * 3).toFixed(2)}s">${pgCells(10, mi * .1, false)}</div><span class="pb-nub"></span></div><span class="pb-r"></span></div>`).join("")}</div>
         <div class="pb-note"></div>`;
-      acctEls[acc.id] = { root: el, main: false, breaker: $(".breaker", el), note: $(".pb-note", el), rank: $(".pb-rank", el),
-        meters: Object.fromEntries(acc.meters.map(m => { const x = $(`[data-m="${m.key}"]`, el); return [m.key, { row: x, pct: $(".pb-lab em", x), cells: [...x.querySelectorAll(".pg-cell")], r: $(".pb-r", x) }]; })) };
+      acctEls[acc.id] = { root: el, main: false, breaker: $(".breaker", el), note: $(".pb-note", el), rank: $(".pb-rank", el), extras: extraMeters(acc).length,
+        meters: Object.fromEntries(rows.map(([key]) => { const x = $(`[data-m="${key}"]`, el); return [key, { row: x, pct: $(".pb-lab em", x), cells: [...x.querySelectorAll(".pg-cell")], r: $(".pb-r", x) }]; })) };
       $("#small-accounts").appendChild(el);
     }
     acctEls[acc.id].breaker.addEventListener("click", e => { e.stopPropagation(); toggleBreaker(acc.id); });
@@ -1672,7 +1744,7 @@ function renderPods() {
     const teamColor = boss ? safeTeam(a.team) : teamOf(a);
     const label = boss ? bossTitle(a, 24) : a.name;
     const fullLabel = boss ? bossTitle(a) : a.name;
-    html += `<div class="pod${a.enter ? " enter" : ""}${hlAcc === a.account ? " hl" : ""}${hlTeam === (boss ? a.id : a.boss) ? " thl" : ""}${boss && hlBoss === a.id ? " boss-of" : ""}${walkingAgents.has(a.id) ? " walking-dest" : ""}" data-open="${esc(a.id)}" style="--acc:${provColor};--team:${teamColor}" title="${esc(fullLabel)}"><span class="crown">♛</span>
+    html += `<div class="pod${a.enter ? " enter" : ""}${hlAcc === a.account ? " hl" : ""}${hlTeam === (boss ? a.id : a.boss) ? " thl" : ""}${boss && hlBoss === a.id ? " boss-of" : ""}${walkingAgents.has(a.id) ? " walking-dest" : ""}" data-open="${esc(a.id)}" style="--acc:${provColor};--team:${teamColor}" title="${esc(fullLabel)}"><span class="crown">♛</span>${boss ? GO_HOME.replace('class="go-home"', `class="go-home" data-dismiss="${esc(a.id)}"`) : ""}
       <div class="pod-art">${boss ? bSVG(a, "idle") : wSVG(a, "idle")}</div><div class="dname s-pods"><i></i>${esc(label)}</div><div class="dacc">${esc((acc?.label || "").toUpperCase())}</div></div>`;
     a.enter = false;
   }
@@ -1757,7 +1829,8 @@ function renderBosses() {
     e.saySpan.textContent = sayHuman ? `💬 ${sayHuman}` : "";
     e.say.title = sayHuman !== sayText ? sayText : "";
     e.say.classList.toggle("empty", !sayText);
-    e.queue.innerHTML = `<span class="ql">QUEUE</span>` + (b.queue.length ? b.queue.map(q => `<span class="qchip">${esc(q)}</span>`).join("") : `<span class="qchip" style="opacity:.5">empty</span>`);
+    const queue = [...b.queue, ...(window.Watchtower?.queueFor(b.id) || [])];
+    e.queue.innerHTML = `<span class="ql">QUEUE</span>` + (queue.length ? queue.map(q => `<span class="qchip">${esc(q)}</span>`).join("") : `<span class="qchip" style="opacity:.5">empty</span>`);
     desiredNodes.push(e.root);
   }
 
@@ -1851,6 +1924,7 @@ function hrCompute(acc, n) {
 }
 
 function renderAccounts() {
+  if (state.accounts.some(a => !a.main && acctEls[a.id] && acctEls[a.id].extras !== extraMeters(a).length)) buildAccounts();
   for (const acc of state.accounts) {
     const e = acctEls[acc.id], [s, w] = acc.meters;
     const users = state.agents.filter(a => a.account === acc.id && a.room !== "pods").length + state.bosses.filter(b => b.account === acc.id && b.room !== "pods").length;
@@ -1869,7 +1943,7 @@ function renderAccounts() {
         bt.pct.textContent = dead ? "—" : `${p % 1 ? p.toFixed(1) : Math.round(p)}`;
         const ms = dead || noReset || !resetAt ? null : resetAt - now();
         setHTML(bt.rst, dead ? "" : ms == null ? "never expires" : `resets <b class="${ms < HR ? "soon" : ""}">${resetWhen(ms)}</b>`);
-        bt.col.title = ms == null ? "" : `Resets in ${fmtDur(ms)}`;
+        bt.col.title = ms == null ? "" : `Resets ${resetAtText(ms)} (in ${fmtDur(ms)})`;
       };
       e.batts.weekly.col.style.display = w ? "" : "none";
       if (w) setBatt(e.batts.weekly, usedPct(w), "weekly", w.resetAt, w.missing, w.noReset);
@@ -1880,17 +1954,18 @@ function renderAccounts() {
       e.hr.className = `hr ${hrm.cls}`; setHTML(e.hl, hrm.line || hrm.html); e.hl.title = hrm.html.replace(/<[^>]+>/g, "");
     } else {
       // token usage is intentionally not shown on backup cells (user request); farmd still records it
-      for (const m of acc.meters) {
+      const extras = extraMeters(acc).map((w, i) => ({ key: `x${i}`, label: w.label, rem: 100 - w.used, resetAt: w.resetAt, gauge: "weekly" }));
+      for (const m of [...acc.meters, ...extras]) {
         const me = e.meters[m.key]; if (!me) continue;
         me.row.style.display = m.missing ? "none" : "";
         if (m.missing) continue;
         const dead = !!acc.noReading, u = dead ? 0 : usedPct(m);
-        me.row.style.setProperty("--fc", useColor(u, m.key, acc.provider === "cursor"));
+        me.row.style.setProperty("--fc", useColor(u, m.gauge || m.key, acc.provider === "cursor"));
         fillCells(me.cells, u);
         me.pct.textContent = dead ? "—" : `${u % 1 ? u.toFixed(1) : Math.round(u)}%`;
         const ms = dead || m.noReset || !m.resetAt ? null : m.resetAt - now();
         setHTML(me.r, dead ? "" : ms == null ? "no reset" : `<b class="${ms < HR ? "soon" : ""}">${resetWhen(ms)}</b>`);
-        me.row.title = ms == null ? m.label : `${m.label} · resets in ${fmtDur(ms)}`;
+        me.row.title = ms == null ? m.label : `${m.label} · resets ${resetAtText(ms)} (in ${fmtDur(ms)})`;
       }
       setHTML(e.note, acc.noReading ? esc(acc.note || "no reading") : "");
     }
@@ -2475,9 +2550,10 @@ async function cancelRun(runId) {
 
 function resetArt() { for (const e of Object.values(slotEls)) e.key = null; for (const e of mseatEls) e.key = null; for (const e of seatEls.values()) e.key = null; podKey = ""; drawerHtml = ""; }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-approve],[data-deny],[data-open],[data-stub],[data-sp],[data-bk],[data-copy],[data-cancel-run],#d-close");
+  const t = e.target.closest("[data-dismiss],[data-approve],[data-deny],[data-open],[data-stub],[data-sp],[data-bk],[data-copy],[data-cancel-run],#d-close");
   if (!t) return;
   if (t.id === "d-close") return closeDrawer();
+  if (t.dataset.dismiss) return sendBossHome(t.dataset.dismiss, t.closest(".pod"));
   if (t.dataset.cancelRun) return cancelRun(t.dataset.cancelRun);
   if (t.dataset.copy) { navigator.clipboard?.writeText(t.dataset.copy).catch(() => {}); toast("Copied session ID"); return; }
   if (t.dataset.sp) { charMode = t.dataset.sp; store.set("af-char2", charMode); buildPicker(); resetArt(); renderAll(); toast(charMode === "mix" ? "Mix: every worker gets its own character" : `All workers are now ${SPECIES[charMode].name}s`); return; }
@@ -2856,6 +2932,7 @@ function farmRoomFor(rec) {
   return "dev-1";
 }
 function removeFarmAgent(key) {
+  window.Watchtower?.agentRemove(key);
   const w = walkingAgents.get(key);
   if (w) { w.el?.remove(); walkingAgents.delete(key); }
   state.agents = state.agents.filter(a => a.id !== key);
@@ -2878,6 +2955,7 @@ function tokenFlow(cur, rec) {
   return { tpm, tokAt: Math.max(at, cur?.tokAt || 0) };
 }
 function applyFarmAgent(rec) {
+  if (rec.room === "watchtower") { window.Watchtower?.agentUpdate(rec); return; }
   const status = rec.ended ? "idle" : rec.status;
   const files = rec.files || [];
   if (rec.isBoss) {
@@ -2910,7 +2988,7 @@ function applyFarmAgent(rec) {
   Object.assign(a, tokenFlow(cur, rec));
   if (!cur) {
     if (room === "pods") a.idleSince = rec.statusSince || now();
-    if (!addAgent({ ...a, room }) && room === "dev-1") addAgent({ ...a, room: "dev-2" });
+    if (!addAgent({ ...a, room }) && room === "dev-1") addAgent({ ...a, room: "moonshot" });
     const added = state.agents.find(x => x.id === rec.key);
     if (added && a.bubble) added.log = [{ t: now(), text: a.bubble }];
     if (added && added.room !== "pods") startWalk(added, rec.bossKey || "boss", bossCenter(rec.bossKey), added.room);
@@ -2922,7 +3000,7 @@ function applyFarmAgent(rec) {
   if (room === "pods" && (!wasPods || !cur.idleSince)) cur.idleSince = rec.statusSince || now();
   else if (room !== "pods") delete cur.idleSince;
   if (a.bubble && a.bubble !== prevBubble) { cur.log.unshift({ t: now(), text: a.bubble }); cur.log.length = Math.min(cur.log.length, 14); }
-  if (room !== cur.room && !(room === "dev-1" && cur.room === "dev-2")) {
+  if (room !== cur.room && !(room === "dev-1" && cur.room === "moonshot")) {
     if (cur.pendingRoom !== room) { cur.pendingRoom = room; cur.pendingSince = now(); }
   } else delete cur.pendingRoom;
 }
@@ -2935,7 +3013,7 @@ function settleMoves() {
     const room = a.pendingRoom;
     delete a.pendingRoom;
     if (room === a.room) continue;
-    if (!moveAgent(a, room) && room === "dev-1") moveAgent(a, "dev-2");
+    if (!moveAgent(a, room) && room === "dev-1") moveAgent(a, "moonshot");
     moved = true;
   }
   if (moved) { renderRooms(); renderPods(); renderMeeting(); }
@@ -3581,6 +3659,46 @@ ro.observe($("#rooms"));
 setInterval(renderClock, 1000);
 
 if (LIVE && qs.has("chat")) setTimeout(() => openChat(), 0);
+Moonshot.start({ live: LIVE });
+// Watchtower: second building for always-on watchers (ui/watchtower.js); the switch and building state live here
+let wtCount = 0;
+function switchTitle() {
+  const sw = $("#wt-switch"); if (!sw) return;
+  sw.title = document.documentElement.dataset.building === "watch" ? "Back to the farm (B)" : `Go to the Watchtower (B)${wtCount ? ` · ${wtCount} card${wtCount === 1 ? "" : "s"} need${wtCount === 1 ? "s" : ""} you` : ""}`;
+}
+function setBuilding(b, animate = true) {
+  const html = document.documentElement, watch = b === "watch";
+  if (!animate) html.classList.add("wt-no-anim");
+  html.dataset.building = watch ? "watch" : "main";
+  store.set("af-building", html.dataset.building);
+  $("#city-main").inert = watch;
+  $("#watchtower").inert = !watch;
+  $("#wt-switch").setAttribute("aria-pressed", String(watch));
+  switchTitle();
+  window.Watchtower?.show(watch);
+  if (!animate) requestAnimationFrame(() => requestAnimationFrame(() => html.classList.remove("wt-no-anim")));
+}
+const wtAttention = n => { wtCount = n || 0; const d = $("#wt-switch-n"); if (d) d.textContent = wtCount ? (wtCount > 9 ? "9+" : String(wtCount)) : ""; switchTitle(); };
+if (window.Watchtower) {
+  window.Watchtower.start({
+    live: LIVE,
+    workerArt: (rec, st) => wSVG({ id: rec.key || rec.id, account: rec.accountId || rec.account, room: "watchtower" }, st),
+    accountName: id => accById(id)?.label || id,
+    accountColor: id => safeProviderColor(accById(id)?.provider),
+    bosses: () => state.bosses.map(b => ({ id: b.id, title: bossTitle(b, 60), team: safeTeam(b.team), sessionId: b.sessionId })),
+    openChat: b => openClaudeChat(bossById(b.id) || b),
+    toast, hhmm,
+  });
+  window.Watchtower.onAttention(wtAttention);
+  $("#wt-switch").addEventListener("click", () => setBuilding(document.documentElement.dataset.building === "watch" ? "main" : "watch"));
+  document.addEventListener("keydown", e => {
+    if (e.key !== "b" && e.key !== "B") return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input,textarea,select,[contenteditable]")) return;
+    setBuilding(document.documentElement.dataset.building === "watch" ? "main" : "watch");
+  });
+  $("#city-main").addEventListener("transitionend", e => { if (e.target === e.currentTarget && e.propertyName === "transform" && document.documentElement.dataset.building !== "watch") { drawWire(true); buildRoadGraph(true); } });
+  setBuilding(store.get("af-building", "main") === "watch" ? "watch" : "main", false);
+} else $("#wt-switch")?.remove();
 if (LIVE) AgentFarm.connectFarm().catch(err => { console.warn("farmd not reachable", err); $("#mode").textContent = "OFFLINE"; });
 else demoTimer = setInterval(demoTick, TICK);
 })();
