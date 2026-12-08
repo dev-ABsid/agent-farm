@@ -30,6 +30,8 @@
 <script src="tooltip.js"></script>
 <link rel="stylesheet" href="watchtower.css">
 <script src="watchtower.js"></script>
+<link rel="stylesheet" href="courier.css">
+<script src="courier.js"></script>
 <script src="use-score.js"></script>
 <!--
   AGENT FARM — city view (design mockup, demo data). Character art lives in characters.js.
@@ -308,7 +310,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .boss-chip .ch{height:100%;width:100%}
 
 /* ---------- rooms (3 per row) ---------- */
-.rooms{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(min-content,1fr);gap:56px 46px;align-items:stretch;margin-bottom:0}
+.rooms{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(min-content,1fr);gap:56px 46px;align-items:stretch;margin-bottom:66px}
 @container (max-width:720px){.rooms{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container (max-width:560px){.rooms{grid-template-columns:1fr}}
 .room{--racc:var(--dev);position:relative;display:flex;flex-direction:column;min-height:clamp(160px,19.5vh,250px);border-radius:16px 16px 12px 12px;border:1px solid color-mix(in srgb,var(--racc) 30%,var(--line));padding:6px 8px 5px;transition:border-color .4s,box-shadow .4s;
@@ -490,6 +492,9 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .road-dash{fill:none;stroke:rgba(210,220,255,.22);stroke-width:1.2;stroke-dasharray:6 7;stroke-linecap:butt}
 .road-end-block{fill:#2b3160;stroke:rgba(140,158,210,.45);stroke-width:1}
 .road-end-lamp{fill:#ffb547;opacity:.75;filter:drop-shadow(0 0 2px rgba(255,181,71,.55))}
+.lane-post{fill:var(--line-2)}
+.lane-board{fill:color-mix(in srgb,var(--watch) 16%,var(--s2));stroke:color-mix(in srgb,var(--watch) 55%,transparent);stroke-width:1}
+.lane-text{font:700 9.5px/1 var(--mono);letter-spacing:.12em;fill:var(--watch)}
 .spur-kerb{fill:none;stroke:rgba(130,148,200,.22);stroke-width:15;stroke-linecap:butt}
 .spur-pave{fill:none;stroke:#232a52;stroke-width:12;stroke-linecap:butt}
 .door{position:absolute;left:50%;bottom:-1px;transform:translateX(-50%);width:22px;height:10px;border-radius:6px 6px 0 0;
@@ -2158,7 +2163,7 @@ function drawWire(force) {
 
 /* ============ city roads & walking agents ============ */
 let roadGraph = null, roadKey = "";
-const ROAD_W = 24, ROAD_ABOVE = 42;   // road centre sits this far above a row's top edge (clears the 26px rooftops)
+const ROAD_W = 24, ROAD_ABOVE = 42, LANE_BELOW = 26;   // Watchtower Lane runs this far under the last row   // road centre sits this far above a row's top edge (clears the 26px rooftops)
 function buildRoadGraph(force) {
   const mainEl = $("#city-main"), svg = $("#roads"), brEl = $("#bossroom");
   if (!mainEl || !svg || !brEl) return null;
@@ -2212,7 +2217,8 @@ function buildRoadGraph(force) {
   const hLines = hY.map(y => ({ y, list: [] })), vLines = vX.map(x => ({ x, list: [] }));
   vX.forEach((x, xi) => hY.forEach((y, yi) => { const id = `ix:${xi}:${yi}`; addNode(id, x, y); hLines[yi].list.push(id); vLines[xi].list.push(id); }));
 
-  const geo = { leftX, hY, vX, xEnd, bottomY, doors: {}, boss: { x: br.cx, y: br.bottom, jy: hY[0] } };
+  const laneY = bottomY + LANE_BELOW, laneEnd = cr.width;
+  const geo = { leftX, hY, vX, xEnd, bottomY, laneY, laneEnd, doors: {}, boss: { x: br.cx, y: br.bottom, jy: hY[0] } };
   addNode("door:boss", br.cx, br.bottom); addNode("junc:boss", br.cx, hY[0]);
   connect("door:boss", "junc:boss"); hLines[0].list.push("junc:boss");
   for (const id of ROOM_ORDER) {
@@ -2222,12 +2228,17 @@ function buildRoadGraph(force) {
     geo.doors[id] = { x: rr[id].cx, y: rr[id].top, jy: hY[yi] };
   }
   for (const hl of hLines) { hl.list.sort((a, b) => nodes.get(a).x - nodes.get(b).x); for (let i = 0; i < hl.list.length - 1; i++) connect(hl.list[i], hl.list[i + 1]); }
+  // Watchtower Lane: every vertical road runs on to it; it leaves the farm on the right, toward the Watchtower
+  vX.forEach((x, xi) => { const id = `lane:${xi}`; addNode(id, x, laneY); vLines[xi].list.push(id); });
+  addNode("lane:end", laneEnd, laneY);
+  vX.forEach((_, xi) => connect(`lane:${xi}`, xi + 1 < vX.length ? `lane:${xi + 1}` : "lane:end"));
   for (const vl of vLines) { vl.list.sort((a, b) => nodes.get(a).y - nodes.get(b).y); for (let i = 0; i < vl.list.length - 1; i++) connect(vl.list[i], vl.list[i + 1]); }
 
   // straight roads: one per row gap, one per column gap, one along the left side
   const f1 = n => n.toFixed(1), segs = [];
   for (const y of hY) segs.push(`M${f1(leftX)},${f1(y)} L${f1(xEnd)},${f1(y)}`);
-  vX.forEach((x, i) => segs.push(`M${f1(x)},${f1(i === 0 ? leftTop : hY[0])} L${f1(x)},${f1(bottomY)}`));
+  // the left road turns into Watchtower Lane in one stroke, so the corner is a clean mitred bend
+  vX.forEach((x, i) => segs.push(i === 0 ? `M${f1(x)},${f1(leftTop)} L${f1(x)},${f1(laneY)} L${f1(laneEnd)},${f1(laneY)}` : `M${f1(x)},${f1(hY[0])} L${f1(x)},${f1(laneY)}`));
   const spurs = [`M${f1(br.cx)},${f1(br.bottom)} L${f1(br.cx)},${f1(hY[0])}`, ...ROOM_ORDER.map(id => `M${f1(rr[id].cx)},${f1(rr[id].top)} L${f1(rr[id].cx)},${f1(hY[rowOf.get(id)])}`)].join(" ");
   const allD = segs.join(" ");
   svg.setAttribute("viewBox", `0 0 ${cr.width} ${cr.height}`);
@@ -2240,18 +2251,27 @@ function buildRoadGraph(force) {
       (horiz ? `<circle cx="${f1(rx + 3)}" cy="${f1(ry - 2.5)}" r="1.6" class="road-end-lamp"/><circle cx="${f1(rx + rw - 3)}" cy="${f1(ry - 2.5)}" r="1.6" class="road-end-lamp"/>`
              : `<circle cx="${f1(rx - 2.5)}" cy="${f1(ry + 3)}" r="1.6" class="road-end-lamp"/><circle cx="${f1(rx - 2.5)}" cy="${f1(ry + rh - 3)}" r="1.6" class="road-end-lamp"/>`) + `</g>`;
   };
-  const caps = [cap(leftX, leftTop + 4, true), ...vX.map(x => cap(x, bottomY - 4, true)), ...hY.map(y => cap(xEnd - 4, y, false))].join("");
+  const caps = [cap(leftX, leftTop + 4, true), ...hY.map(y => cap(xEnd - 4, y, false))].join("");
+  const sx = laneEnd - 146, sy = laneY + ROAD_W / 2 + 3;
+  const sign = `<g class="lane-sign"><rect x="${f1(sx + 62)}" y="${f1(sy)}" width="2" height="8" class="lane-post"/><rect x="${f1(sx)}" y="${f1(sy + 6)}" width="126" height="17" rx="3" class="lane-board"/>` +
+    `<text x="${f1(sx + 63)}" y="${f1(sy + 18)}" text-anchor="middle" class="lane-text">WATCHTOWER LN \u2192</text></g>`;
   const defs = `<defs><pattern id="road-end-stripes" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="rgba(255,190,90,.55)"/><rect x="4" width="4" height="8" fill="rgba(30,34,64,.9)"/></pattern></defs>`;
-  svg.innerHTML = `${defs}<path d="${spurs}" class="spur-kerb"/><path d="${allD}" class="road-kerb"/><path d="${spurs}" class="spur-pave"/><path d="${allD}" class="road-pave"/><path d="${allD}" class="road-dash"/>${caps}`;
+  svg.innerHTML = `${defs}<path d="${spurs}" class="spur-kerb"/><path d="${allD}" class="road-kerb"/><path d="${spurs}" class="spur-pave"/><path d="${allD}" class="road-pave"/><path d="${allD}" class="road-dash"/>${caps}${sign}`;
   roadGraph = { nodes, geo };
   return roadGraph;
 }
 
-function findRoadPath(startPt, fromRoom, endPt, toRoom) {
+// Road points between two graph nodes (shortest way), e.g. "lane:end" → "junc:boss" for the Watchtower courier.
+function roadNodePath(from, to) {
+  const g = roadGraph || buildRoadGraph(true);
+  if (!g || !g.nodes.has(from) || !g.nodes.has(to)) return [];
+  return findRoadPath(null, null, null, null, from, to).filter(Boolean);
+}
+function findRoadPath(startPt, fromRoom, endPt, toRoom, fromNode, toNode) {
   const g = roadGraph || buildRoadGraph(true);
   if (!g) return [startPt, endPt];
-  const sDoor = (fromRoom === "boss" || bossById(fromRoom) || !g.nodes.has(`door:${fromRoom}`)) ? "door:boss" : `door:${fromRoom}`;
-  const eDoor = g.nodes.has(`door:${toRoom}`) ? `door:${toRoom}` : "door:boss";
+  const sDoor = fromNode || ((fromRoom === "boss" || bossById(fromRoom) || !g.nodes.has(`door:${fromRoom}`)) ? "door:boss" : `door:${fromRoom}`);
+  const eDoor = toNode || (g.nodes.has(`door:${toRoom}`) ? `door:${toRoom}` : "door:boss");
 
   // Dijkstra
   const dist = new Map([[sDoor, 0]]);
@@ -3716,6 +3736,14 @@ if (window.Watchtower) {
     toast, hhmm,
   });
   window.Watchtower.onAttention(wtAttention);
+  if (window.Courier) {
+    window.Courier.start({
+      graph: () => roadGraph || buildRoadGraph(true), path: roadNodePath,
+      canAnimate: () => canAnimate() && document.documentElement.dataset.building !== "watch",
+      openCard: id => { setBuilding("watch"); requestAnimationFrame(() => window.Watchtower.focusCard(id)); },
+    });
+    window.Watchtower.onLetters(list => window.Courier.update(list));
+  }
   $("#wt-switch").addEventListener("click", () => setBuilding(document.documentElement.dataset.building === "watch" ? "main" : "watch"));
   document.addEventListener("keydown", e => {
     if (e.key !== "b" && e.key !== "B") return;

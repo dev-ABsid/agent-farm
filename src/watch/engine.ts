@@ -68,6 +68,7 @@ export interface WatchSummary {
   agentSeat: { alias: string; effort: string; name: string; accountId: string };   // default sonnet-ir, low
   attention: number;          // unread cards that changed since the user last opened the Watchtower (the switch badge)
   unread: number;             // cards the user has not marked read
+  seenAt: number;             // when the user last opened the Watchtower (the farm's courier brings what changed since)
 }
 
 export interface WatchDeps {
@@ -830,6 +831,7 @@ export function createWatchEngine(d: WatchDeps) {
         agentSeat: { ...cfg.agentSeat, name: SEAT_ALIASES[cfg.agentSeat.alias]?.name ?? cfg.agentSeat.alias, accountId: SEAT_ALIASES[cfg.agentSeat.alias]?.accountId ?? '' },
         attention,
         unread: unreadCards.length,
+        seenAt: state.seenAt,
       };
     },
 

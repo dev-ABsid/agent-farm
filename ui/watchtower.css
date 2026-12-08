@@ -272,6 +272,7 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
 .wt-card:not(.unread) .wt-srcw{opacity:.6}
 /* the moment a card is marked read: a short check flash so the change is felt, not only seen */
 .wt-card.just-read{animation:wt-just-read .7s ease-out}
+.wt-card.just-read.focus-flash::after{content:"\2709  From the courier"}
 .wt-card.just-read::after{content:"\2713  Read";position:absolute;top:8px;right:10px;padding:2px 8px;border-radius:999px;font:700 10px/1.4 var(--mono);letter-spacing:.08em;
   color:var(--bg);background:var(--watch, var(--sign));animation:wt-just-read-tag .9s ease-out forwards;pointer-events:none}
 @keyframes wt-just-read{0%{box-shadow:0 0 0 2px var(--watch, var(--sign));opacity:1}100%{box-shadow:0 0 0 0 transparent}}

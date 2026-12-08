@@ -40,6 +40,7 @@ const checking = new Map();
 const pingUntil = new Map();
 const draftOpen = new Set();
 const summaryOpen = new Set();
+let lettersFn = null, lastLetters = null;
 let filter = FILTERS.includes(localStorage.getItem("af-wt-filter")) ? localStorage.getItem("af-wt-filter") : "unread", page = 0, seenPosting = false;
 let openMenu = null, hlRun = null, currentDesk = { github: [], stale: [] };
 let flyQueue = [], flyTimer = null, flyGen = 0, pumping = false;
@@ -289,7 +290,40 @@ async function markSeen() {
   try { await fetch("/api/watch/seen", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); } catch { /* the next open retries */ }
   seenPosting = false;
 }
+// What the farm's courier carries: unread cards that changed since you last opened the Watchtower, newest first.
+function letters() {
+  if (!summary || shown) return [];
+  const since = Number(summary.seenAt) || 0;
+  return cards().filter(c => isUnread(c) && (c.state === "new" || c.state === "ready" || c.state === "failed") && (Number(c.updatedAt) || 0) > since)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+function emitLetters() {
+  if (!lettersFn || !summary) return;
+  const list = letters();
+  const key = list.map(c => c.id + ":" + (c.from || "")).join(",");
+  if (key === lastLetters) return;
+  lastLetters = key;
+  try { lettersFn(list); } catch { /* the host draws the courier */ }
+}
+function onLetters(fn) { lettersFn = typeof fn === "function" ? fn : null; lastLetters = null; emitLetters(); }
+// Open one card from outside (a courier letter): its tab and page, scrolled into view with a short flash.
+function focusCard(id) {
+  const card = cardById(id);
+  if (!card || !host) return;
+  filter = isUnread(card) ? "unread" : "all";
+  const list = viewList().list;
+  page = Math.max(0, Math.floor(list.findIndex(c => String(c.id) === String(id)) / PAGE_SIZE));
+  render();
+  const el = findCardEl(String(id));
+  if (!el) return;
+  try { el.scrollIntoView({ block: "center", behavior: canAnimate() ? "smooth" : "auto" }); } catch { /* not laid out */ }
+  el.classList.remove("just-read");
+  void el.offsetWidth;
+  el.classList.add("just-read", "focus-flash");
+  setTimeout(() => el.classList.remove("just-read", "focus-flash"), 900);
+}
 function emitAttention() {
+  emitLetters();
   const n = attention();
   if (n === lastAttention) return;
   lastAttention = n;
@@ -1356,5 +1390,5 @@ function agentRemove(key) {
   if (host) render();
 }
 
-root.Watchtower = { start, show, agentUpdate, agentRemove, attention, onAttention, queueFor };
+root.Watchtower = { start, show, agentUpdate, agentRemove, attention, onAttention, onLetters, focusCard, queueFor };
 })(typeof window !== "undefined" ? window : globalThis);

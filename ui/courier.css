@@ -1,0 +1,39 @@
+/* Watchtower courier (ui/courier.js): a rider on Watchtower Lane and the letters it leaves at the Boss Room door */
+.courier-layer{position:absolute;inset:0;z-index:10;pointer-events:none;overflow:visible}
+.cr-rider{position:absolute;left:0;top:0;width:40px;height:35px;will-change:transform;filter:drop-shadow(0 2px 3px color-mix(in srgb,var(--bg) 70%,transparent))}
+.cr-rider[hidden]{display:none}
+.cr-hop{width:100%;height:100%;animation:cr-hop .32s ease-in-out infinite alternate}
+.cr-hop svg{width:100%;height:100%;overflow:visible}
+@keyframes cr-hop{to{transform:translateY(-1.6px)}}
+.cr-wheel{fill:var(--s1);stroke:var(--muted);stroke-width:1.4}
+.cr-frame{fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.cr-body{fill:var(--watch)}
+.cr-eye{fill:var(--bg)}
+.cr-blush{fill:var(--lab);opacity:.55}
+.cr-cap{fill:var(--s4);stroke:var(--watch);stroke-width:.7}
+.cr-bag{fill:var(--warn);stroke:color-mix(in srgb,var(--warn) 60%,var(--bg));stroke-width:.8}
+.cr-strap{fill:none;stroke:color-mix(in srgb,var(--warn) 70%,var(--bg));stroke-width:1.3;stroke-linecap:round}
+.cr-rider:not(.carrying) .cr-bag{opacity:.45}
+
+.cr-pile{position:absolute;left:0;top:0;display:flex;align-items:flex-end;gap:1px;pointer-events:auto}
+.cr-pile[hidden]{display:none}
+.cr-box{position:relative;width:7px;height:16px;margin-right:3px;border-radius:2px 2px 0 0;background:var(--line-2)}
+.cr-box i{position:absolute;left:4px;top:1px;width:7px;height:5px;background:var(--warn);clip-path:polygon(0 0,100% 50%,0 100%)}
+.cr-letters{display:flex;align-items:flex-end}
+.cr-letter{width:24px;height:19px;padding:0;margin-left:-3px;border:0;background:none;cursor:pointer;transform:rotate(calc((var(--i) - 1) * 7deg));
+  transform-origin:50% 100%;transition:transform .15s ease;animation:cr-idle 3.2s ease-in-out infinite;animation-delay:calc(var(--i) * -1.1s)}
+.cr-letter:first-child{margin-left:0}
+.cr-letter svg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 1px 2px color-mix(in srgb,var(--bg) 80%,transparent))}
+.cr-letter:hover,.cr-letter:focus-visible{transform:translateY(-4px) scale(1.15);animation:none;outline:0}
+.cr-letter:focus-visible svg{filter:drop-shadow(0 0 3px var(--watch))}
+.cr-letter.pop{animation:cr-drop .45s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes cr-idle{0%,100%{translate:0 0}50%{translate:0 -1.2px}}
+@keyframes cr-drop{from{opacity:0;translate:0 -14px;scale:.6}to{opacity:1;translate:0 0;scale:1}}
+.lt-paper{fill:color-mix(in srgb,var(--text) 92%,var(--watch));stroke:color-mix(in srgb,var(--bg) 40%,transparent);stroke-width:.6}
+.lt-flap{fill:none;stroke:color-mix(in srgb,var(--bg) 35%,transparent);stroke-width:.9;stroke-linejoin:round}
+.lt-eye{fill:var(--bg)}
+.lt-blush{fill:var(--lab);opacity:.45}
+.lt-seal{fill:var(--warn)}
+.cr-more{align-self:center;margin-left:4px;padding:1px 5px;border-radius:999px;font:700 9.5px/1.3 var(--mono);color:var(--bg);background:var(--watch)}
+.cr-more[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){.cr-hop,.cr-letter,.cr-letter.pop{animation:none}}
