@@ -9,10 +9,10 @@ import { createIdeaEngine, ideaSummary, type IdeaConfig } from '../../src/ideas/
 const seat = (id: string) => ({ id, name: id.toUpperCase(), alias: id, provider: 'claude', model: 'm', accountId: 'claude:default' });
 
 function reply(prompt: string, seatId: string): string {
-  if (prompt.startsWith('IDEA SESSION, ROUND 1')) return `## Sparks\n1. fact (https://${seatId}.example/a)\n2. other (https://shared.example/b)\n3. third (https://shared2.example/c)\n## Could not open\n- none\n## Ideas\n### IDEA: ${seatId} one\nbody one long enough\n### IDEA: ${seatId} two\nbody two long enough\n`;
-  if (prompt.startsWith('IDEA SESSION, COLLIDE')) return `### IDEA: ${seatId} mash\nmashed body text\nBuilt from: #1 + #2\n### IDEA: ${seatId} mutant\nmutated body text\nBuilt from: #1, mutated`;
-  if (prompt.startsWith('IDEA SESSION, CHAMPION')) return `## Best bets\n- #1 a: works\n- #2 b: works\n## Wild cards\n### 1. #3 x\nWhy it could be the one: big\n### 2. #4 y\nWhy it could be the one: big\n### 3. #5 z\nWhy it could be the one: big`;
-  if (prompt.startsWith('IDEA SESSION, SHORTLIST')) return `# Shortlist\n## Solid\n### Night shift (#1)\nDo it. Source https://a.example/a\n# Not picked\n- #2: costs too much for one shop`;
+  if (prompt.includes('IDEA SESSION, ROUND 1')) return `## Sparks\n1. fact (https://${seatId}.example/a)\n2. other (https://shared.example/b)\n3. third (https://shared2.example/c)\n## Could not open\n- none\n## Ideas\n### IDEA: ${seatId} one\nbody one long enough\n### IDEA: ${seatId} two\nbody two long enough\n`;
+  if (prompt.includes('IDEA SESSION, COLLIDE')) return `### IDEA: ${seatId} mash\nmashed body text\nBuilt from: #1 + #2\n### IDEA: ${seatId} mutant\nmutated body text\nBuilt from: #1, mutated`;
+  if (prompt.includes('IDEA SESSION, CHAMPION')) return `## Best bets\n- #1 a: works\n- #2 b: works\n## Wild cards\n### 1. #3 x\nWhy it could be the one: big\n### 2. #4 y\nWhy it could be the one: big\n### 3. #5 z\nWhy it could be the one: big`;
+  if (prompt.includes('IDEA SESSION, SHORTLIST')) return `# Shortlist\n## Solid\n### Night shift (#1)\nDo it. Source https://a.example/a\n# Not picked\n- #2: costs too much for one shop`;
   return '';
 }
 

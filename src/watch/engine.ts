@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { RunRecord } from '../core/contracts-s2.ts';
 import { flog, localDay } from '../logging/farm-log.ts';
 import { SEAT_ALIASES } from '../runs/seats.ts';
-import { assertReadOnly, cardFromNotification, parseApiInclude, type GhNotification, type GhResult } from './github.ts';
+import { assertReadOnly, cardFromNotification, parseApiInclude, requesterFrom, type GhNotification, type GhResult } from './github.ts';
 import { parseWakeReply, wakePrompt } from './prompt.ts';
 
 export type CardKind = 'mention' | 'review' | 'assign' | 'ci' | 'stale';
@@ -41,6 +41,7 @@ export interface WatchCard {
   summary?: string;     // agent's summary, ≤ 600 chars
   draft?: string;       // agent's draft reply, ≤ 1500 chars ("" when the agent says no reply is needed)
   sentTo?: string;      // boss key, when the user sent it to a boss
+  readAt?: number;      // ms epoch when the user marked it read; cleared when an agent's result arrives
 }
 
 export interface WatcherStatus {
@@ -65,7 +66,8 @@ export interface WatchSummary {
   wakesToday: number;         // automatic + manual agent runs started since local midnight
   wakeCap: number;            // default 20
   agentSeat: { alias: string; effort: string; name: string; accountId: string };   // default sonnet-ir, low
-  attention: number;          // cards in state new|ready|failed (drives the amber dot on the switch)
+  attention: number;          // unread cards that changed since the user last opened the Watchtower (the switch badge)
+  unread: number;             // cards the user has not marked read
 }
 
 export interface WatchDeps {
@@ -92,7 +94,7 @@ interface WatcherPersist {
   lastError: string | null;
 }
 
-type InternalCard = WatchCard & { commentApi?: string };
+type InternalCard = WatchCard & { commentApi?: string; fromTried?: boolean };
 
 interface WatchState {
   cards: InternalCard[];
@@ -103,6 +105,7 @@ interface WatchState {
   baselineDone: boolean;
   wakes: { day: string; count: number };
   login: string | null;
+  seenAt: number;             // when the user last opened the Watchtower: clears the switch badge, not the cards
   watchers: Record<'github' | 'stale' | 'janitor', WatcherPersist>;
 }
 
@@ -150,6 +153,7 @@ const defaultState = (day: string): WatchState => ({
   baselineDone: false,
   wakes: { day, count: 0 },
   login: null,
+  seenAt: 0,
   watchers: {
     github: { lastRunAt: null, lastOkAt: null, lastError: null },
     stale: { lastRunAt: null, lastOkAt: null, lastError: null },
@@ -167,7 +171,7 @@ function httpError(msg: string, status: number): Error & { status: number } {
 }
 
 function publicCard(c: InternalCard): WatchCard {
-  const { commentApi: _commentApi, ...pub } = c;
+  const { commentApi: _commentApi, fromTried: _fromTried, ...pub } = c;
   return pub;
 }
 
@@ -257,6 +261,7 @@ export function createWatchEngine(d: WatchDeps) {
       if (typeof raw.baselineDone === 'boolean') state.baselineDone = raw.baselineDone;
       if (raw.wakes && typeof raw.wakes.day === 'string' && typeof raw.wakes.count === 'number') state.wakes = raw.wakes;
       if (typeof raw.login === 'string' || raw.login === null) state.login = raw.login;
+      if (typeof raw.seenAt === 'number' && Number.isFinite(raw.seenAt)) state.seenAt = raw.seenAt;
       if (raw.watchers && typeof raw.watchers === 'object') {
         for (const id of ['github', 'stale', 'janitor'] as const) {
           const w = raw.watchers[id];
@@ -303,6 +308,28 @@ export function createWatchEngine(d: WatchDeps) {
   async function runGh(args: string[]): Promise<GhResult> {
     assertReadOnly(args);
     return d.gh(args);
+  }
+
+  /** Review requests and assignments: look up who asked (the notification does not say). Tried once per card. */
+  async function lookupFrom(card: InternalCard): Promise<void> {
+    if (card.from || card.fromTried || card.number == null || (card.kind !== 'review' && card.kind !== 'assign')) return;
+    card.fromTried = true;
+    const res = await runGh(['api', `repos/${card.repo}/issues/${card.number}/events?per_page=100`]);
+    if (res.code === 0) {
+      try { card.from = requesterFrom(JSON.parse(res.stdout), card.kind, state.login); } catch { /* malformed events */ }
+    }
+    if (!card.from && card.kind === 'review') {
+      const pr = await runGh(['api', `repos/${card.repo}/pulls/${card.number}`]);
+      if (pr.code === 0) {
+        try { card.from = (JSON.parse(pr.stdout) as { user?: { login?: string } })?.user?.login ?? null; } catch { /* malformed PR */ }
+      }
+    }
+  }
+
+  /** Cards made before the requester lookup existed (or while GitHub failed): a few per check. */
+  async function backfillFrom(): Promise<void> {
+    const todo = state.cards.filter((c) => !c.from && !c.fromTried && c.number != null && (c.kind === 'review' || c.kind === 'assign') && c.state !== 'dismissed');
+    for (const c of todo.slice(0, 10)) await lookupFrom(c);
   }
 
   function githubInterval(): number {
@@ -456,6 +483,7 @@ export function createWatchEngine(d: WatchDeps) {
       } else {
         card.state = 'failed';
       }
+      delete card.readAt;
     }
     card.updatedAt = now();
     card.agent.status = rec.status;
@@ -503,6 +531,7 @@ export function createWatchEngine(d: WatchDeps) {
       w.lastOkAt = t0;
       w.lastError = null;
       checks.github++;
+      await backfillFrom();
       save();
       flog('info', 'watch', 'github check 304', { watcher: 'github', status: 304, durationMs: now() - t0 });
       return;
@@ -585,10 +614,12 @@ export function createWatchEngine(d: WatchDeps) {
         autoWake,
         ...(commentApi ? { commentApi } : {}),
       };
+      await lookupFrom(card);
       state.cards.push(card);
       made++;
       if (autoWake) toWake.push(card.id);
     }
+    await backfillFrom();
 
     if (isBaseline) state.baselineDone = true;
     w.lastRunAt = t0;
@@ -783,7 +814,8 @@ export function createWatchEngine(d: WatchDeps) {
         .filter((c) => c.state !== 'dismissed' && !(c.state === 'sent' && t - c.updatedAt > DAY_MS))
         .sort((a, b) => b.createdAt - a.createdAt)
         .map(publicCard);
-      const attention = cards.filter((c) => c.state === 'new' || c.state === 'ready' || c.state === 'failed').length;
+      const unreadCards = cards.filter((c) => !c.readAt && c.state !== 'sent');
+      const attention = unreadCards.filter((c) => c.updatedAt > state.seenAt && (c.state === 'new' || c.state === 'ready' || c.state === 'failed')).length;
       return {
         enabled: cfg.enabled,
         login: state.login,
@@ -797,6 +829,7 @@ export function createWatchEngine(d: WatchDeps) {
         wakeCap: cfg.wakeCap,
         agentSeat: { ...cfg.agentSeat, name: SEAT_ALIASES[cfg.agentSeat.alias]?.name ?? cfg.agentSeat.alias, accountId: SEAT_ALIASES[cfg.agentSeat.alias]?.accountId ?? '' },
         attention,
+        unread: unreadCards.length,
       };
     },
 
@@ -831,12 +864,35 @@ export function createWatchEngine(d: WatchDeps) {
       flog('info', 'watch', 'card dismissed', { cardId: card.id, kind: card.kind, repo: card.repo, mute });
     },
 
+    /** The user opened the Watchtower: the switch badge counts only what changes after this. */
+    markSeen(): void {
+      state.seenAt = now();
+      save();
+    },
+
+    markRead(cardId: string, read: boolean): WatchCard {
+      const card = state.cards.find((c) => c.id === cardId && c.state !== 'dismissed');
+      if (!card) throw httpError(`card not found: ${cardId}`, 404);
+      if (read) card.readAt = card.readAt ?? now(); else delete card.readAt;
+      save();
+      return publicCard(card);
+    },
+
+    markAllRead(): number {
+      const t = now();
+      let n = 0;
+      for (const c of state.cards) if (c.state !== 'dismissed' && !c.readAt) { c.readAt = t; n++; }
+      if (n) save();
+      return n;
+    },
+
     markSent(cardId: string, bossKey: string): WatchCard {
       const card = state.cards.find((c) => c.id === cardId && c.state !== 'dismissed');
       if (!card) throw httpError(`card not found: ${cardId}`, 404);
       card.state = 'sent';
       card.sentTo = bossKey;
       card.updatedAt = now();
+      card.readAt = card.readAt ?? card.updatedAt;
       save();
       flog('info', 'watch', 'card sent', { cardId: card.id, kind: card.kind, repo: card.repo });
       return publicCard(card);

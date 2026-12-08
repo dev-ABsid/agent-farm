@@ -495,4 +495,59 @@ describe('watch/engine', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('read state: badge clears on open, cards stay unread, mark read/all, results unread again, kept on reload', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'farm-watch-'));
+    try {
+      const t0 = Date.parse('2026-12-05T12:00:00Z');
+      const h = makeHarness(dir, {
+        initialNow: t0,
+        handler: (args) => {
+          if (args[0] === 'api' && args[1] === 'user') return { code: 0, stdout: 'alice\n', stderr: '' };
+          if (args[0] === 'api' && args[1] === '-i') return httpOk([makeNotif('40', 'assign', t0 - 1000), makeNotif('41', 'assign', t0 - 2000), makeNotif('42', 'assign', t0 - 3000)]);
+          return { code: 0, stdout: '[]', stderr: '' };
+        },
+      });
+      const engine = createWatchEngine(h.deps);
+      await engine.checkNow('github');
+      let s = engine.summary();
+      assert.equal(s.attention, 3);
+      assert.equal(s.unread, 3);
+
+      h.setNow(t0 + 1000);
+      engine.markSeen();
+      s = engine.summary();
+      assert.equal(s.attention, 0, 'opening the Watchtower clears the badge');
+      assert.equal(s.unread, 3, 'but every card is still unread');
+
+      const [a, b] = s.cards;
+      assert.ok(engine.markRead(a.id, true).readAt);
+      assert.equal(engine.summary().unread, 2);
+      assert.equal(engine.markRead(a.id, false).readAt, undefined);
+      assert.equal(engine.summary().unread, 3);
+      assert.throws(() => engine.markRead('nope', true), /card not found/);
+
+      engine.markRead(b.id, true);
+      h.setNow(t0 + 2000);
+      const woke = engine.wake(b.id, true);
+      await h.waitAllSettled();
+      h.resolveRun(String(h.runBodies[0].requestId));
+      await woke;
+      s = engine.summary();
+      const back = s.cards.find((c) => c.id === b.id)!;
+      assert.equal(back.state, 'ready');
+      assert.equal(back.readAt, undefined, 'an agent result makes the card unread again');
+      assert.equal(s.attention, 1, 'and counts on the badge again');
+
+      assert.equal(engine.markAllRead(), 3);
+      assert.equal(engine.summary().unread, 0);
+      assert.equal(engine.summary().attention, 0);
+
+      const reloaded = createWatchEngine(h.deps);
+      assert.equal(reloaded.summary().unread, 0, 'read marks survive a farmd restart');
+      assert.equal(reloaded.summary().attention, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

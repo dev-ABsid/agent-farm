@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  requesterFrom,
   assertReadOnly,
   cardFromNotification,
   htmlUrl,
@@ -94,6 +95,22 @@ describe('watch/github', () => {
     assert.equal(ci?.url, 'https://github.com/octo/app');
 
     assert.equal(cardFromNotification(notif({ reason: 'subscribed' }), 1000), null);
+  });
+});
+
+describe('watch/github requesterFrom', () => {
+  it('finds who requested my review or assigned me, latest first', () => {
+    const events = [
+      { event: 'review_requested', review_requester: { login: 'old' }, requested_reviewer: { login: 'alice' } },
+      { event: 'review_requested', review_requester: { login: 'kenji' }, requested_reviewer: { login: 'bob' } },
+      { event: 'review_requested', review_requester: { login: 'mira' }, requested_reviewer: { login: 'Alice' } },
+      { event: 'assigned', assigner: { login: 'lee' }, assignee: { login: 'alice' } },
+    ];
+    assert.equal(requesterFrom(events, 'review', 'alice'), 'mira');
+    assert.equal(requesterFrom(events, 'assign', 'alice'), 'lee');
+    assert.equal(requesterFrom([{ event: 'review_requested', actor: { login: 'team-lead' } }], 'review', 'alice'), 'team-lead');
+    assert.equal(requesterFrom([{ event: 'labeled' }], 'review', 'alice'), null);
+    assert.equal(requesterFrom({ message: 'Not Found' }, 'review', 'alice'), null);
   });
 });
 

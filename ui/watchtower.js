@@ -17,6 +17,17 @@ const KIND_PATH = {
   ci: `<circle cx="8" cy="8" r="5.8"/><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"/>`,
   stale: `<path d="M4.5 2.5h7M4.5 13.5h7M5.3 2.5c0 3 5.4 3.2 5.4 5.5s-5.4 2.5-5.4 5.5M10.7 2.5c0 3-5.4 3.2-5.4 5.5s5.4 2.5 5.4 5.5"/>`,
 };
+const PAGE_SIZE = 12;
+const FILTERS = ["unread", "read", "all"];
+const KIND_LABEL = { mention: "Mentioned you", review: "Review request", assign: "Assigned to you", ci: "CI failed", stale: "Stale PR" };
+// GitHub mark: Primer Octicons (MIT). Slack: a plain pinwheel in the same weight, for the Slack watcher.
+const SOURCE = {
+  github: { name: "GitHub", svg: `<svg class="wt-src" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>` },
+  slack: { name: "Slack", svg: `<svg class="wt-src" viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><rect x="5.4" y="1" width="2.6" height="7" rx="1.3"/><rect x="8" y="5.4" width="7" height="2.6" rx="1.3"/><rect x="8" y="8" width="2.6" height="7" rx="1.3"/><rect x="1" y="8" width="7" height="2.6" rx="1.3"/></g></svg>` },
+};
+const DRAFT_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5H4.2a1.2 1.2 0 0 0-1.2 1.2v8.6a1.2 1.2 0 0 0 1.2 1.2h7.6a1.2 1.2 0 0 0 1.2-1.2V8"/><path d="M12.4 1.9a1.3 1.3 0 0 1 1.8 1.8L8.6 9.3l-2.4.6.6-2.4z"/></svg>`;
+const CHECKS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8.6l2.8 2.8 5.4-6.2M7.6 11.1l.3.3 5.4-6.2"/></svg>`;
+const CHECK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.6l3 3 7-7.4"/></svg>`;
 const ANCHOR = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="3.6" r="1.6"/><path d="M8 5.2v8.3M5 7.5h6M2.8 9.5c.4 2.6 2.6 4 5.2 4s4.8-1.4 5.2-4"/></svg>`;
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -29,6 +40,7 @@ const checking = new Map();
 const pingUntil = new Map();
 const draftOpen = new Set();
 const summaryOpen = new Set();
+let filter = FILTERS.includes(localStorage.getItem("af-wt-filter")) ? localStorage.getItem("af-wt-filter") : "unread", page = 0, seenPosting = false;
 let openMenu = null, hlRun = null, currentDesk = { github: [], stale: [] };
 let flyQueue = [], flyTimer = null, flyGen = 0, pumping = false;
 
@@ -257,9 +269,25 @@ function awayCount() {
 }
 
 function attention() {
-  if (!summary) return 0;
+  if (!summary || shown) return 0;
   if (live && typeof summary.attention === "number") return summary.attention;
-  return cards().filter(c => c.state === "new" || c.state === "ready" || c.state === "failed").length;
+  return cards().filter(c => !c.readAt && (c.state === "new" || c.state === "ready" || c.state === "failed")).length;
+}
+const isUnread = c => !c.readAt && c.state !== "sent";
+function unreadCount() { return cards().filter(isUnread).length; }
+function viewList() {
+  const all = cards().filter(c => c && c.id != null);
+  const list = filter === "unread" ? all.filter(isUnread) : filter === "read" ? all.filter(c => !isUnread(c)) : all;
+  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  if (page >= pages) page = pages - 1;
+  return { list, items: list.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), pages, all };
+}
+// Opening the Watchtower clears the switch badge; the cards keep their own read marks.
+async function markSeen() {
+  if (!live || !shown || seenPosting) return;
+  seenPosting = true;
+  try { await fetch("/api/watch/seen", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); } catch { /* the next open retries */ }
+  seenPosting = false;
 }
 function emitAttention() {
   const n = attention();
@@ -650,7 +678,7 @@ function paintFloors() {
 function cardKey(card) {
   const a = viewAgent(card);
   return [
-    card.state, card.kind, card.number ?? "", card.repo, card.sentTo || "", card.autoWake ? 1 : 0,
+    card.state, card.readAt ? 1 : 0, card.kind, card.number ?? "", card.repo, card.sentTo || "", card.autoWake ? 1 : 0,
     card.updatedAt || 0, card.createdAt || 0, a?.runId || "", a?.status || "", a?.tokens ?? "",
     a?.endedAt || "", a?.startedAt || "", a?.accountId || "", sig(a?.name), sig(a?.tool),
     sig(card.title), sig(card.summary), sig(card.draft), sig(card.reason), sig(card.from), sig(card.url),
@@ -684,7 +712,11 @@ function actionsHTML(card, agent) {
     html += `<button class="wt-btn pri" type="button" data-act="wake" data-id="${id}" title="Wake ${esc(wakeName)} to read this and draft a reply. Uses quota.">Read it</button>`;
   }
   const plural = KIND_PLURAL[card.kind] || "cards";
-  html += `<span class="wt-pop wt-split end"><button class="wt-btn quiet" type="button" data-act="dismiss" data-id="${id}">Dismiss</button><button class="wt-btn quiet" type="button" data-act="menu" data-menu="mute" data-id="${id}" aria-haspopup="menu" aria-expanded="false" aria-label="More dismiss options">\u25be</button><div class="wt-menu right" role="menu" hidden><button role="menuitem" type="button" data-act="mute" data-id="${id}" title="Dismiss and stop making these cards for ${esc(card.repo)}">Mute ${esc(plural)} from ${esc(repoName(card.repo))}</button></div></span></div>`;
+  const unread = isUnread(card);
+  const readBtn = card.state === "sent" ? ""
+    : unread ? `<button class="wt-btn quiet wt-readbtn" type="button" data-act="read" data-id="${id}" title="Mark as read">${CHECK}Mark read</button>`
+    : `<button class="wt-btn quiet wt-readbtn" type="button" data-act="unread" data-id="${id}" title="Mark as unread">Mark unread</button>`;
+  html += `<span class="wt-pop wt-split end">${readBtn}<button class="wt-btn quiet" type="button" data-act="menu" data-menu="mute" data-id="${id}" aria-haspopup="menu" aria-expanded="false" aria-label="More options">\u25be</button><div class="wt-menu right" role="menu" hidden><button role="menuitem" type="button" data-act="dismiss" data-id="${id}" title="Remove this card from the Dock">Dismiss</button><button role="menuitem" type="button" data-act="mute" data-id="${id}" title="Dismiss and stop making these cards for ${esc(card.repo)}">Mute ${esc(plural)} from ${esc(repoName(card.repo))}</button></div></span></div>`;
   return html;
 }
 function cardBody(card, agent) {
@@ -721,15 +753,29 @@ function cardBody(card, agent) {
   }
   return "";
 }
+function stateLabel(card) {
+  if (card.state === "reading") return "READING";
+  if (card.state === "ready") return card.draft ? "DRAFT READY" : "SUMMARY";
+  if (card.state === "failed") return "FAILED";
+  if (card.state === "sent") return "SENT";
+  return card.autoWake ? "QUEUED" : "";
+}
+const BY_LABEL = { mention: "Mentioned by", review: "Review requested by", assign: "Assigned by" };
+function whyText(card) {
+  if (card.kind === "stale") return `Stale \u00b7 ${card.reason || "no activity"}`;
+  if (card.from && BY_LABEL[card.kind]) return `${BY_LABEL[card.kind]} @${card.from}`;
+  return KIND_LABEL[card.kind] || card.reason || "";
+}
 function cardHTML(card, agent) {
-  const st = STATES[card.state] ? card.state : "new";
-  const from = card.from ? `<div class="wt-from">by @${esc(card.from)}</div>` : "";
-  return `<div class="wt-c-top">${kindSVG(card.kind)}<span class="wt-reason">${esc(card.reason)}</span><span class="wt-ref" title="${esc(refTitle(card))}">${esc(refText(card))}</span><span class="wt-age" data-at="${Number(card.createdAt) || 0}" title="${esc(hhmm(card.createdAt))}">${fmtAge(card.createdAt)}</span><span class="wt-state">${st.toUpperCase()}</span></div><div class="wt-title">${esc(card.title)}</div>${from}${cardBody(card, agent)}${receiptHTML(agent)}${actionsHTML(card, agent)}`;
+  const src = SOURCE[card.watcher] || SOURCE.github;
+  const label = stateLabel(card);
+  const unread = isUnread(card);
+  return `<div class="wt-c-top"><i class="wt-dot" aria-hidden="true"></i><span class="wt-srcw" title="From ${esc(src.name)}">${src.svg}<span class="wt-sr">${esc(src.name)}</span></span><span class="wt-ref" title="${esc(refTitle(card))}">${esc(refText(card))}</span><span class="wt-age" data-at="${Number(card.createdAt) || 0}" title="${esc(hhmm(card.createdAt))}">${fmtAge(card.createdAt)}</span>${card.state === "ready" && card.draft ? `<span class="wt-state icon" title="Draft reply ready" aria-label="Draft reply ready">${DRAFT_ICON}</span>` : label ? `<span class="wt-state">${label}</span>` : ""}${unread ? `<span class="wt-sr">unread</span>` : ""}</div><div class="wt-why" title="${esc(card.reason)}">${kindSVG(card.kind)}<span>${esc(whyText(card))}</span></div><div class="wt-title">${esc(card.title)}</div>${cardBody(card, agent)}<div class="wt-foot">${receiptHTML(agent)}${actionsHTML(card, agent)}</div>`;
 }
 function fillCard(el, card) {
   const st = STATES[card.state] ? card.state : "new";
   const agent = viewAgent(card);
-  el.className = `wt-card st-${st}`;
+  el.className = `wt-card st-${st}${isUnread(card) ? " unread" : ""}${summaryOpen.has(String(card.id)) || draftOpen.has(String(card.id)) ? " open" : ""}`;
   el.dataset.run = agent?.runId || "";
   if (agent?.accountId) el.style.setProperty("--acc", accColor(agent.accountId));
   else el.style.removeProperty("--acc");
@@ -738,7 +784,7 @@ function fillCard(el, card) {
     const kind = openMenu.kind === "mute" ? "mute" : "boss";
     const btn = [...el.querySelectorAll("[data-act=menu]")].find(b => b.dataset.menu === kind);
     const menu = btn?.parentElement?.querySelector(".wt-menu");
-    if (btn && menu) { menu.hidden = false; btn.setAttribute("aria-expanded", "true"); placeMenu(menu, btn); }
+    if (btn && menu) { menu.hidden = false; btn.setAttribute("aria-expanded", "true"); placeMenu(menu, btn); el.classList.add("menu-open"); }
   }
 }
 function emptyHTML() {
@@ -748,13 +794,36 @@ function emptyHTML() {
   const small = gh?.lastOkAt != null ? `<small>GitHub checked ${relShort(gh.lastOkAt)} ago</small>` : `<small>GitHub not checked yet</small>`;
   return `<div class="wt-empty">${clerkSVG("ok")}<b>All quiet.</b><span>Nothing needs you.</span>${small}</div>`;
 }
+function filterEmptyHTML(all) {
+  if (filter === "unread") {
+    const read = all.length;
+    return `<div class="wt-empty">${clerkSVG("ok")}<b>All caught up.</b><span>Nothing new since you last looked.</span>${read ? `<button class="wt-btn" type="button" data-act="filter" data-filter="all">Show all ${read} cards</button>` : ""}</div>`;
+  }
+  return `<div class="wt-empty">${clerkSVG("ok")}<b>Nothing read yet.</b><span>Cards you mark read land here.</span></div>`;
+}
+function paintPager(v) {
+  const el = host.querySelector(".wt-pager");
+  if (!el) return;
+  let html = "";
+  if (v.pages > 1) {
+    const from = page * PAGE_SIZE + 1, to = Math.min(v.list.length, (page + 1) * PAGE_SIZE);
+    const dots = Array.from({ length: v.pages }, (_, i) => `<button type="button" class="wt-pg${i === page ? " on" : ""}" data-act="page" data-page="${i}" aria-label="Page ${i + 1}"${i === page ? ' aria-current="page"' : ""}>${i + 1}</button>`).join("");
+    html = `<span class="wt-pg-n">${from}\u2013${to} of ${v.list.length}</span><span class="wt-pg-nav"><button type="button" class="wt-pg arrow" data-act="page" data-page="${page - 1}" aria-label="Previous page"${page === 0 ? " disabled" : ""}>\u2039</button>${dots}<button type="button" class="wt-pg arrow" data-act="page" data-page="${page + 1}" aria-label="Next page"${page >= v.pages - 1 ? " disabled" : ""}>\u203a</button></span>`;
+  }
+  if (el.dataset.k !== html) { el.dataset.k = html; el.innerHTML = html; }
+  el.hidden = !html;
+}
 function paintCards() {
   const box = host.querySelector(".wt-cards");
   if (!box) return;
-  const list = cards().filter(c => c && c.id != null);
+  const v = viewList();
+  paintPager(v);
+  const viewKey = `${filter}|${page}`;
+  if (box.dataset.view !== viewKey) { box.dataset.view = viewKey; box.innerHTML = ""; box.dataset.mode = ""; box.scrollTop = 0; }
+  const list = v.items;
   if (!list.length) {
     if (box.querySelector(".wt-card.leaving")) return;
-    const html = emptyHTML();
+    const html = v.all.length ? filterEmptyHTML(v.all) : emptyHTML();
     const key = sig(html);
     if (box.dataset.mode !== "empty" || box.dataset.k !== key) {
       box.dataset.mode = "empty";
@@ -765,6 +834,7 @@ function paintCards() {
   }
   if (box.dataset.mode === "empty") { box.innerHTML = ""; box.dataset.mode = "cards"; box.dataset.k = ""; }
   const seen = new Set();
+  const keep = new Set(list.map(c => String(c.id)));
   let prev = null;
   for (const card of list) {
     const id = String(card.id);
@@ -776,7 +846,8 @@ function paintCards() {
       el.dataset.id = id;
     }
     // move only when out of place: re-inserting a card replays its entry animation (the Dock looked like it kept refreshing)
-    const ref = prev ? prev.nextElementSibling : box.firstElementChild;
+    let ref = prev ? prev.nextElementSibling : box.firstElementChild;
+    while (ref && (ref.classList.contains("leaving") || !keep.has(ref.dataset.id))) ref = ref.nextElementSibling;
     if (el !== ref) box.insertBefore(el, ref);
     prev = el;
     const key = cardKey(card);
@@ -794,21 +865,30 @@ function paintCards() {
     const id = el.dataset.id;
     setTimeout(() => {
       if (!el.isConnected) return;
-      if (cards().some(c => String(c.id) === id)) { el.classList.remove("leaving"); return; }
+      if (viewList().items.some(c => String(c.id) === id)) { el.classList.remove("leaving"); return; }
+      const rest = [...box.querySelectorAll(".wt-card:not(.leaving)")];
+      const before = new Map(rest.map(c => [c, c.getBoundingClientRect()]));
       el.remove();
-      if (!cards().length) paintCards();
+      paintCards();
+      for (const c of rest) {
+        const a = before.get(c), b = c.isConnected ? c.getBoundingClientRect() : null;
+        if (!a || !b || (a.left === b.left && a.top === b.top)) continue;
+        c.animate([{ transform: `translate(${a.left - b.left}px,${a.top - b.top}px)` }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)" });
+      }
     }, 200);
   }
 }
 function dockHeadHTML() {
   const list = cards();
-  const need = attention();
+  const unread = unreadCount();
+  const counts = { unread, read: list.length - unread, all: list.length };
+  const names = { unread: "Unread", read: "Read", all: "All" };
   const reading = list.filter(c => c.state === "reading").length;
-  const bits = [];
-  if (need > 0) bits.push(`<span class="need"><b>${need}</b> need you</span>`);
-  if (reading > 0) bits.push(`<span class="busy"><b>${reading}</b> reading</span>`);
-  bits.push(`<span><b>${list.length}</b> cards</span>`);
-  bits.push(`<span class="right${unreachable ? " bad" : ""}">${unreachable ? "farmd unreachable \u00b7 retrying" : "newest first"}</span>`);
+  const tabs = FILTERS.map(f => `<button type="button" role="tab" class="wt-tab${f === filter ? " on" : ""}" data-act="filter" data-filter="${f}" aria-selected="${f === filter}">${names[f]}<b>${counts[f]}</b></button>`).join("");
+  const bits = [`<div class="wt-tabs" role="tablist" aria-label="Show cards">${tabs}</div>`];
+  if (reading > 0) bits.push(`<span class="busy"><i></i><b>${reading}</b> reading</span>`);
+  bits.push(`<span class="right${unreachable ? " bad" : ""}">${unreachable ? "farmd unreachable \u00b7 retrying" : ""}</span>`);
+  bits.push(`<button type="button" class="wt-btn quiet wt-allread" data-act="readall" title="Mark every card as read"${unread ? "" : " disabled"}>${CHECKS}Mark all read</button>`);
   return bits.join("");
 }
 function paintHead() {
@@ -863,7 +943,7 @@ function paintAlert() {
   const ws = watchers();
   let alert = "quiet";
   if (ws.some(w => w.health === "broken")) alert = "broken";
-  else if (attention() > 0 || ws.some(w => w.health === "late")) alert = "found";
+  else if (unreadCount() > 0 || ws.some(w => w.health === "late")) alert = "found";
   wt.dataset.alert = alert;
   wt.classList.toggle("is-disabled", summary?.enabled === false);
 }
@@ -911,7 +991,7 @@ function render() {
 }
 
 function build(el) {
-  el.innerHTML = `<div class="wt" data-alert="quiet"><div class="wt-tower-wrap"><div class="wt-lantern" aria-hidden="true"><div class="wt-cap"></div><div class="wt-glass"><i class="wt-lamp"></i><i class="wt-beam"></i></div><div class="wt-gallery"></div></div><div class="wt-tower"><header class="wt-head"><span class="wt-sign">WATCHTOWER</span><div class="wt-meta"><span class="wt-login" title="Looking up your GitHub login">watching \u2026</span><span class="wt-wakes" title="Agent runs started today / daily cap">wakes <b>0</b> / 20</span><span class="wt-seat" title="The agent the script wakes for a card, and its effort">on call: \u2026</span></div></header><div class="wt-trunk" aria-hidden="true"></div><div class="wt-stack"><i class="wt-shaft" aria-hidden="true"></i><section class="wt-bench" aria-label="On-call agents"><div class="wt-bench-h"><b>ON CALL</b><span class="wt-bench-note">free \u00b7 no quota in use</span></div><div class="wt-bseats"></div><i class="wt-door" aria-hidden="true"></i></section></div></div></div><section class="wt-dock" aria-label="The Dock"><div class="wt-dock-roof" aria-hidden="true"><i class="wt-bollard b1"></i><i class="wt-bollard b2"></i><i class="wt-mast"></i><i class="wt-bollard b3"></i></div><div class="wt-plaque">${ANCHOR}<span>The Dock</span></div><div class="wt-dock-h"></div><div class="wt-cards"></div></section></div>`;
+  el.innerHTML = `<div class="wt" data-alert="quiet"><div class="wt-tower-wrap"><div class="wt-lantern" aria-hidden="true"><div class="wt-cap"></div><div class="wt-glass"><i class="wt-lamp"></i><i class="wt-beam"></i></div><div class="wt-gallery"></div></div><div class="wt-tower"><header class="wt-head"><span class="wt-sign">WATCHTOWER</span><div class="wt-meta"><span class="wt-login" title="Looking up your GitHub login">watching \u2026</span><span class="wt-wakes" title="Agent runs started today / daily cap">wakes <b>0</b> / 20</span><span class="wt-seat" title="The agent the script wakes for a card, and its effort">on call: \u2026</span></div></header><div class="wt-trunk" aria-hidden="true"></div><div class="wt-stack"><i class="wt-shaft" aria-hidden="true"></i><section class="wt-bench" aria-label="On-call agents"><div class="wt-bench-h"><b>ON CALL</b><span class="wt-bench-note">free \u00b7 no quota in use</span></div><div class="wt-bseats"></div><i class="wt-door" aria-hidden="true"></i></section></div></div></div><section class="wt-dock" aria-label="The Dock"><div class="wt-dock-roof" aria-hidden="true"><i class="wt-bollard b1"></i><i class="wt-bollard b2"></i><i class="wt-mast"></i><i class="wt-bollard b3"></i></div><div class="wt-plaque">${ANCHOR}<span>The Dock</span></div><div class="wt-dock-h"></div><div class="wt-cards"></div><nav class="wt-pager" aria-label="Dock pages" hidden></nav></section></div>`;
 }
 function placeMenu(menu, btn) {
   const cardsBox = host.querySelector(".wt-cards");
@@ -924,6 +1004,7 @@ function closeMenus() {
   if (!host) { openMenu = null; return; }
   for (const menu of host.querySelectorAll(".wt-menu")) menu.hidden = true;
   for (const btn of host.querySelectorAll("[aria-haspopup]")) btn.setAttribute("aria-expanded", "false");
+  for (const el of host.querySelectorAll(".wt-card.menu-open")) el.classList.remove("menu-open");
   openMenu = null;
 }
 function toggleMenu(btn) {
@@ -935,6 +1016,7 @@ function toggleMenu(btn) {
   menu.hidden = false;
   btn.setAttribute("aria-expanded", "true");
   placeMenu(menu, btn);
+  btn.closest(".wt-card")?.classList.add("menu-open");
   openMenu = { id: btn.dataset.id, kind: btn.dataset.menu === "mute" ? "mute" : "boss" };
 }
 function actEl(e) {
@@ -1016,6 +1098,33 @@ async function doDismiss(card, mute) {
   toast(msg);
   poll();
 }
+async function doRead(card, read) {
+  const was = card.readAt;
+  if (read) card.readAt = card.readAt || Date.now(); else delete card.readAt;
+  render();
+  const el = read ? findCardEl(String(card.id)) : null;
+  if (el && canAnimate()) { el.classList.add("just-read"); setTimeout(() => el.classList.remove("just-read"), 900); }
+  if (!live) return;
+  const res = await postJSON(`/api/watch/cards/${encodeURIComponent(card.id)}/read`, { read });
+  if (!res) { if (was) card.readAt = was; else delete card.readAt; render(); }
+}
+async function doReadAll() {
+  const list = cards().filter(isUnread);
+  if (!list.length) return;
+  const t = Date.now();
+  for (const c of list) c.readAt = t;
+  toast(`Marked ${list.length} read`);
+  render();
+  if (live && await postJSON("/api/watch/read-all", {})) poll();
+}
+function setFilter(f) {
+  if (!FILTERS.includes(f) || (f === filter && page === 0)) return;
+  filter = f;
+  page = 0;
+  try { localStorage.setItem("af-wt-filter", f); } catch { /* private mode */ }
+  closeMenus();
+  render();
+}
 async function doCopy(card) {
   if (!card.draft) return;
   try {
@@ -1052,6 +1161,7 @@ function onClick(e) {
     d.hidden = !open;
     btn.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) draftOpen.add(id); else draftOpen.delete(id);
+    btn.closest(".wt-card")?.classList.toggle("open", draftOpen.has(id) || summaryOpen.has(id));
     return;
   }
   if (act === "more") {
@@ -1062,6 +1172,7 @@ function onClick(e) {
     btn.hidden = false;
     btn.textContent = clamped ? "more" : "less";
     if (clamped) summaryOpen.delete(id); else summaryOpen.add(id);
+    btn.closest(".wt-card")?.classList.toggle("open", draftOpen.has(id) || summaryOpen.has(id));
     return;
   }
   if (act === "visit") {
@@ -1079,13 +1190,23 @@ function onClick(e) {
     const card = cardById(id);
     const url = safeURL(card?.url);
     if (url) window.open(url, "_blank", "noopener");
+    if (card && isUnread(card)) doRead(card, true);
     return;
   }
   if (act === "check") { doCheck(btn.dataset.watcher); return; }
+  if (act === "filter") { setFilter(btn.dataset.filter); return; }
+  if (act === "page") {
+    const n = Number(btn.dataset.page);
+    if (Number.isInteger(n) && n >= 0 && n !== page) { page = n; render(); }
+    return;
+  }
+  if (act === "readall") { doReadAll(); return; }
   const card = cardById(id);
   if (!card) return;
   if (act === "copy") doCopy(card);
   else if (act === "wake") doWake(card);
+  else if (act === "read") doRead(card, true);
+  else if (act === "unread") doRead(card, false);
   else if (act === "dismiss") doDismiss(card, false);
   else if (act === "mute") doDismiss(card, true);
   else if (act === "chat") {
@@ -1156,6 +1277,7 @@ async function poll() {
     noteRuns(data);
     unreachable = false;
     summary = data;
+    if (shown && data?.attention > 0) markSeen();
     render();
   } catch {
     if (gen !== pollGen) return;
@@ -1192,8 +1314,8 @@ function demoSummary() {
         draft: "Looks good overall, thanks! Two small things:\n1. Could we add a test for the give-up path (all 3 tries fail)?\n2. UPLOAD_TIMEOUT_S is defined in both upload.py and config.py, so let's keep one.\nHappy to approve after that.",
         agent: agent("watch-ready", { startedAt: now - 22 * 60000, endedAt: now - 18 * 60000, status: "done", tokens: 3200 }) },
       { id: "gh:acme/cad-infra:ci", watcher: "github", kind: "ci", repo: "acme/cad-infra", number: null, title: "deploy-dev \u00b7 build failed on main", url: "https://github.com/acme/cad-infra/actions", from: null, reason: "CI failed", createdAt: now - 9 * 60000, updatedAt: now - 9 * 60000, state: "new", autoWake: false },
-      { id: "gh:acme/monitor:51:assign", watcher: "github", kind: "assign", repo: "acme/monitor", number: 51, title: "Alert noise on weekend deploys", url: "https://github.com/acme/monitor/issues/51", from: "lee", reason: "assigned you", createdAt: now - 60 * 60000, updatedAt: now - 43 * 60000, state: "failed", autoWake: true, agent: agent("watch-failed", { startedAt: now - 60 * 60000, endedAt: now - 43 * 60000, status: "timeout", tokens: 800 }) },
-      { id: "gh:acme/client:1398:stale", watcher: "github", kind: "stale", repo: "acme/client", number: 1398, title: "Bump Next.js to 16.2", url: "https://github.com/acme/client/pull/1398", from: "octo-dev", reason: "no activity for 2 days", createdAt: now - 2 * 86400000, updatedAt: now - 22 * 60000, state: "sent", autoWake: true, sentTo: "boss-1",
+      { id: "gh:acme/monitor:51:assign", watcher: "github", kind: "assign", repo: "acme/monitor", number: 51, title: "Alert noise on weekend deploys", url: "https://github.com/acme/monitor/issues/51", from: "lee", reason: "assigned you", createdAt: now - 60 * 60000, updatedAt: now - 43 * 60000, readAt: now - 30 * 60000, state: "failed", autoWake: true, agent: agent("watch-failed", { startedAt: now - 60 * 60000, endedAt: now - 43 * 60000, status: "timeout", tokens: 800 }) },
+      { id: "gh:acme/client:1398:stale", watcher: "github", kind: "stale", repo: "acme/client", number: 1398, title: "Bump Next.js to 16.2", readAt: now - 20 * 60000, url: "https://github.com/acme/client/pull/1398", from: "octo-dev", reason: "no activity for 2 days", createdAt: now - 2 * 86400000, updatedAt: now - 22 * 60000, state: "sent", autoWake: true, sentTo: "boss-1",
         summary: "Next.js 16.2 is two days quiet. The bump is small and CI was green when it opened.",
         draft: "This bump has been quiet for two days. I can take it if you want it landed.",
         agent: agent("watch-sent", { startedAt: now - 2 * 86400000, endedAt: now - 26 * 60000, status: "done", tokens: 2100 }) },
@@ -1218,7 +1340,7 @@ function start(o) {
 function show(on) {
   shown = !!on;
   if (!booted) return;
-  if (live) { schedulePoll(); if (shown) poll(); }
+  if (live) { schedulePoll(); if (shown) markSeen().then(poll); }
   if (!host) return;
   if (!shown) snapToEnd();
   render();

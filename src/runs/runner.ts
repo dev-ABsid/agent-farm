@@ -351,7 +351,7 @@ export const createRunner: CreateRunner = ({
     const { prompt, ...restSpec } = spec;
     const record: RunRecord = {
       id: spec.requestId,
-      spec: { ...restSpec, brief: restSpec.brief || briefOf(prompt), promptChars: prompt.length },
+      spec: { ...restSpec, brief: restSpec.brief || briefOf(prompt), promptChars: prompt.length, ...(restSpec.browser ? { browser: { owner: restSpec.browser.owner, token: '' } } : {}) },
       status: 'running',
       phase: 'starting',
       startedAt: now(),

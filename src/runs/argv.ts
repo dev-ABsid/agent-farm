@@ -2,6 +2,17 @@ import path from 'node:path';
 import type { BuildArgv } from '../core/contracts-s2.ts';
 
 const MAX_PROMPT_BYTES = 100 * 1024;
+const MCP_SCRIPT = path.join(import.meta.dirname, '../web/mcp.ts');
+const FARMWEB_TOOLS = 'mcp__farmweb__browser_search,mcp__farmweb__browser_open';
+const farmwebEnv = (token: string) => ({ FARM_WEB_TOKEN: token, ...(process.env.FARM_URL ? { FARM_URL: process.env.FARM_URL } : {}) });
+
+// codex takes the farm browser as an MCP server through -c; "approve" because exec has no one to ask
+function codexBrowser(spec: Parameters<BuildArgv>[0]): string[] {
+  if (!spec.browser?.token) return [];
+  const env = Object.entries(farmwebEnv(spec.browser.token)).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(',');
+  return ['-c', `mcp_servers.farmweb.command=${JSON.stringify(process.execPath)}`, '-c', `mcp_servers.farmweb.args=["--no-warnings",${JSON.stringify(MCP_SCRIPT)}]`,
+    '-c', `mcp_servers.farmweb.env={${env}}`, '-c', 'mcp_servers.farmweb.default_tools_approval_mode="approve"'];
+}
 
 // `codex exec resume` has no --sandbox or -C: the sandbox goes through -c and the runner spawns in spec.cwd.
 function codexArgs(spec: Parameters<BuildArgv>[0], extra: string[]): string[] {
@@ -10,10 +21,10 @@ function codexArgs(spec: Parameters<BuildArgv>[0], extra: string[]): string[] {
   // research runs inside our bwrap (filesystem read-only except the research dir); codex's own sandbox can't nest there
   const bypass = spec.mode === 'research' && spec.sandbox ? ['--dangerously-bypass-approvals-and-sandbox', '-c', 'tools.web_search=true'] : null;
   if (spec.resumeSessionId) {
-    return ['exec', 'resume', spec.resumeSessionId, '--json', ...extra, ...effort, '-m', spec.model,
+    return ['exec', 'resume', spec.resumeSessionId, '--json', ...extra, ...effort, ...codexBrowser(spec), '-m', spec.model,
       ...(bypass ?? ['-c', `sandbox_mode="${writes ? 'workspace-write' : 'read-only'}"`]), '--skip-git-repo-check', spec.prompt];
   }
-  return ['exec', '--json', ...extra, ...effort, '-m', spec.model,
+  return ['exec', '--json', ...extra, ...effort, ...codexBrowser(spec), '-m', spec.model,
     ...(bypass ?? ['--sandbox', writes ? 'workspace-write' : 'read-only']), '--skip-git-repo-check', '-C', spec.cwd, spec.prompt];
 }
 
@@ -45,16 +56,20 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         ...(spec.keepSession || spec.resumeSessionId ? [] : ['--no-session-persistence']),
         ...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
       ];
+      const web = spec.browser?.token ? `,${FARMWEB_TOOLS}` : '';
       if (spec.mode === 'text') {
-        args.push('--tools', '', '--strict-mcp-config');
+        args.push('--tools', '', '--strict-mcp-config', ...(web ? ['--allowedTools', FARMWEB_TOOLS] : []));
       } else if (spec.mode === 'read') {
-        args.push('--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
+        args.push('--allowedTools', `Read,Grep,Glob${web}`, '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
       } else if (spec.mode === 'research') {
         // the bwrap sandbox keeps everything but the research dir read-only
-        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Grep,Glob,WebSearch,WebFetch,Bash');
+        args.push('--permission-mode', 'acceptEdits', '--allowedTools', `Read,Grep,Glob,WebSearch,WebFetch,Bash${web}`);
       } else {
         // builders/testers must be able to run commands and search the web, like agy/cursor/codex runs can
-        args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'Bash,WebSearch,WebFetch');
+        args.push('--permission-mode', 'acceptEdits', '--allowedTools', `Bash,WebSearch,WebFetch${web}`);
+      }
+      if (spec.browser?.token) {
+        args.push('--mcp-config', JSON.stringify({ mcpServers: { farmweb: { command: process.execPath, args: ['--no-warnings', MCP_SCRIPT], env: farmwebEnv(spec.browser.token) } } }));
       }
       if (spec.effort) args.push('--effort', spec.effort);
       if (spec.appendSystemFile) {
@@ -85,20 +100,29 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         '0',
         ...(spec.resumeSessionId ? ['--conversation', spec.resumeSessionId] : []),
       ];
-      if (spec.mode === 'text') {
+      // plan mode cannot call tools, so chat-only runs that have the browser run normally with a chat-only instruction
+      if (spec.mode === 'text' && !spec.browser?.token) {
         args.push('--mode', 'plan');
+      } else if (spec.browser?.token) {
+        // farmweb is registered in agy's own MCP config (see web/service.ts); it reads the token from this run's env
+        args.push('--settings', JSON.stringify({ permissions: { allow: ['mcp(farmweb/*)'] } }));
+        Object.assign(env, farmwebEnv(spec.browser.token));
       }
-      args.push('-p', spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}`
+      args.push('-p', spec.mode === 'text' ? (spec.browser?.token ? `Chat only: do not create, edit or delete any file and do not run commands. You may use the browser_search and browser_open tools.\n\n${spec.prompt}` : spec.prompt)
+        : spec.mode === 'read' ? `Read-only: you may read and search files; do not edit files or run commands that change anything.\n\n${spec.prompt}`
         : spec.mode === 'research' ? `Research mode: you may search the web and write only inside ${spec.sandbox?.writable?.[0] ?? spec.cwd}; do not change any other file.\n\n${spec.prompt}` : spec.prompt);
       return { cmd, args, env };
     }
 
     case 'cursor': {
+      // with the browser, cursor works from a farm workspace holding the farmweb config, and reads the project via --add-dir
+      const cursorDir = spec.browser?.token ? spec.browser.cursorDir : undefined;
       const args = [
         '-p',
         '--trust',
         '--workspace',
-        spec.cwd,
+        cursorDir ?? spec.cwd,
+        ...(cursorDir ? ['--add-dir', spec.cwd, '--approve-mcps'] : []),
         '--model',
         spec.model,
         '--output-format',
@@ -108,7 +132,7 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
       ];
       if (spec.mode === 'text' || spec.mode === 'read' || spec.mode === 'research') {
         // ask mode stays read-only; research also needs --force or cursor rejects its own web searches in -p
-        args.push('--mode', 'ask', ...(spec.mode === 'research' ? ['--force'] : []));
+        args.push('--mode', 'ask', ...(spec.mode === 'research' || cursorDir ? ['--force'] : []));
       } else {
         args.push('--force');
       }

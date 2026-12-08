@@ -2,6 +2,7 @@
 // everyone champions a different wild card, and one writer makes the shortlist. Wild cards skip any vote.
 // Sessions are saved as JSON in <dir>/<id>.json; the document goes to <cwd>/.farm/ideas/<id>/outcome.md.
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { BROWSER_NOTE, browserCapable } from '../web/service.ts';
 import { join } from 'node:path';
 import type { RunRecord, RunSpec } from '../core/contracts-s2.ts';
 import { flog } from '../logging/farm-log.ts';
@@ -13,6 +14,7 @@ export interface IdeaSeat { id: string; name: string; alias?: string; provider: 
 export interface IdeaConfig {
   id: string; title: string; problem: string; seats: IdeaSeat[]; writer: IdeaSeat; places: string[];
   web: boolean; collideRounds: number; cwd: string; bossKey?: string;
+  browser?: boolean;   // agents get the shared farm browser too (default: on when web is on)
 }
 export type IdeaState = 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 export interface IdeaRun { id: string; seat: string; phase: string; status: string }
@@ -22,12 +24,15 @@ export interface IdeaSession {
   overlap: number | null; widened: boolean; wildCards: { seat: string; n: number; text: string }[];
   bets: { seat: string; text: string }[]; notPicked: Record<number, string>; shortlist: string;
   runs: IdeaRun[]; warning?: string; error?: string; outcomePath?: string; outcome?: string;
+  browsed?: Record<string, { url: string; title: string }[]>;   // pages each seat opened in the farm browser
 }
 
 export interface IdeaDeps {
   dir: string;
   startRun: (body: Record<string, unknown>) => Promise<RunRecord>;
   waitRun: (id: string) => Promise<RunRecord>;
+  endBrowser?: (ownerPrefix: string) => void;   // revoke the session's browser access and close its tabs
+  browserPages?: (ownerPrefix: string) => Record<string, { url: string; title: string }[]>;
   cancelRun: (id: string) => boolean;
   now?: () => number;
   random?: () => number;
@@ -72,10 +77,14 @@ export function createIdeaEngine(d: IdeaDeps) {
     const c = s.config;
     const work = join(d.dir, c.id, 'work', seat.id);
     mkdirSync(work, { recursive: true });
+    // each seat keeps one browser tab for the whole session; seats alternate Google and Bing
+    const browse = (c.browser ?? c.web) && browserCapable(seat.provider, mode);
+    const k = c.seats.findIndex((x) => x.id === seat.id);
     const body: Record<string, unknown> = {
       ...(seat.alias ? { seat: seat.alias } : { provider: seat.provider, model: seat.model, accountId: seat.accountId }),
       ...(seat.effort ? { effort: seat.effort } : {}),
-      prompt, mode, cwd: work, room: 'moonshot', timeoutMs, label: `🚀 ${c.title.slice(0, 40)} · ${phase}`, brief: `${PHASE_BRIEF[phase.split(' ')[0]] ?? 'Work on'} “${c.title.slice(0, 80)}”`,
+      ...(browse ? { browser: { owner: `idea:${c.id}:${seat.id}`, engine: k % 2 ? 'bing' : 'google' } } : {}),
+      prompt: browse ? `${BROWSER_NOTE}\n\n${prompt}` : prompt, mode, cwd: work, room: 'moonshot', timeoutMs, label: `🚀 ${c.title.slice(0, 40)} · ${phase}`, brief: `${PHASE_BRIEF[phase.split(' ')[0]] ?? 'Work on'} “${c.title.slice(0, 80)}”`,
       ...(c.bossKey ? { bossKey: c.bossKey } : {}),
     };
     let rec: RunRecord;
@@ -153,10 +162,21 @@ export function createIdeaEngine(d: IdeaDeps) {
     else s.warning = 'the writer did not return a shortlist';
   }
 
+  // keep the list of pages each agent read (the farm records them, so it holds even when an agent lists no sources), then close the tabs
+  function closeBrowser(s: IdeaSession) {
+    const pages = d.browserPages?.(`idea:${s.config.id}:`) ?? {};
+    for (const [seat, list] of Object.entries(pages)) {
+      const have = (s.browsed ??= {})[seat] ??= [];
+      for (const p of list) if (!have.some((x) => x.url === p.url)) have.push(p);
+    }
+    d.endBrowser?.(`idea:${s.config.id}:`);
+  }
+
   function finish(s: IdeaSession, state: IdeaState, error?: string) {
     if (s.state === 'cancelled' && state !== 'cancelled') state = 'cancelled';
     s.state = state; s.phase = 'done'; s.endedAt = now();
     if (error) s.error = error;
+    closeBrowser(s);
     if (s.ideas.length) {
       try {
         s.outcome = renderIdeaOutcome(s);
@@ -190,6 +210,7 @@ export function createIdeaEngine(d: IdeaDeps) {
       const s = sessions.get(id);
       if (!s || s.state !== 'running') return false;
       s.state = 'cancelled';
+      closeBrowser(s);
       for (const r of s.runs) if (r.status === 'running' && r.id !== '-') d.cancelRun(r.id);
       save(s);
       return true;

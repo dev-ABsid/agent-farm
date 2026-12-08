@@ -42,6 +42,7 @@ export interface RunSpec {
   retry?: RunRetrySpec;              // default max 1, no fallback
   label?: string;                    // display name in the city
   brief?: string;                    // one line on what the run was asked to do (board); derived from the prompt when absent
+  browser?: { owner: string; token: string; cursorDir?: string };   // the farm browser for this run (owner = its tab); token never leaves the spec
   bossKey?: string; room?: string;   // city placement (passed through, not interpreted by the runner)
   keepSession?: boolean;             // claude: keep the session on disk so a later turn can resume it
   resumeSessionId?: string;          // continue this provider session instead of starting a new one
@@ -145,6 +146,7 @@ export interface MeetingConfig {
   museFiles?: string;
   research?: { dir: string };        // participants may search/fetch the web and write (e.g. git clone) only inside dir          // paths (relative to cwd) participants should start from — pointers, not pasted content
   outcome?: MeetingOutcome;          // what the final document is (default 'plan')
+  browser?: boolean;                 // participants get the shared farm browser (default true; false for case-data meetings)
   fallbackDrafter?: Seat;            // drafts the document when the boss doesn't answer a draft request in time
   draftTimeoutMs?: number;           // default 600 000
   maxRevisions?: number;             // plan versions before finalizing with dissent (default 3)

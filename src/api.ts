@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { createIdeaEngine, ideaSummary, type IdeaSeat } from './ideas/engine.ts';
 import { createWatchEngine } from './watch/engine.ts';
 import type { GhResult } from './watch/github.ts';
+import type { WebService } from './web/service.ts';
 
 const AGY_BIN = join(homedir(), '.gemini/bin/agy');
 
@@ -46,6 +47,8 @@ export interface ApiDeps {
   ideasDir?: string;   // Moonshot idea sessions are saved here
   watchDir?: string;   // Watchtower state; the watchers start when this and gh are set
   gh?: (args: string[]) => Promise<GhResult>;
+  web?: WebService;   // the shared farm browser (src/web)
+  webTabs?: () => unknown;
 }
 
 const readCapped = (file: string, cap: number) => {
@@ -115,6 +118,14 @@ export function createApi(d: ApiDeps) {
       brief: str(b.brief, 200).replace(/\s+/g, ' ').trim() || briefOf(taskText || prompt),
       ...(b.room ? { room: String(b.room) } : {}), ...(bossKey ? { bossKey } : {}),
     };
+    // browser: true (own tab for this run) or { owner, engine } (a meeting or Moonshot seat keeps one tab across its turns)
+    if (b.browser && d.web) {
+      const owner = b.browser === true ? `run:${spec.requestId}` : str(b.browser.owner, 160);
+      if (!/^[A-Za-z0-9:._-]+$/.test(owner)) return bad('browser.owner may only use letters, digits and : . _ -');
+      const engine = b.browser?.engine === 'google' || b.browser?.engine === 'bing' ? b.browser.engine : undefined;
+      const g = await d.web.grant(owner, provider, mode, engine);
+      if (g) spec.browser = g;
+    }
     const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
     if (wantsLoop) {
       if (!d.loops) return bad('loops are not available', 501);
@@ -149,6 +160,8 @@ export function createApi(d: ApiDeps) {
     },
     waitRun: (id) => d.runner.wait(id),
     cancelRun: (id) => d.runner.cancel(id),
+    endBrowser: (prefix) => { void d.web?.end(prefix); },
+    browserPages: (prefix) => d.web?.pagesFor(prefix) ?? {},
   }) : undefined;
 
   const watch = d.watchDir && d.gh ? createWatchEngine({
@@ -193,7 +206,7 @@ export function createApi(d: ApiDeps) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
     const s = ideas.start({
       id: `idea-${stamp}-${randomUUID().slice(0, 4)}`, title, problem, seats, writer, places, web: b.web !== false,
-      collideRounds, cwd, ...(bossKey ? { bossKey } : {}),
+      collideRounds, cwd, ...(bossKey ? { bossKey } : {}), ...(b.browser === false ? { browser: false } : {}),
     });
     return ok({ idea: ideaSummary(s) });
   }
@@ -286,6 +299,22 @@ export function createApi(d: ApiDeps) {
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: ideas.cancel(s.config.id) });
     }
 
+    // ───── farm browser (called by the farmweb MCP server inside agent runs) ─────
+    if (seg[0] === 'web') {
+      if (!d.web) return bad('the farm browser is not available', 501);
+      if (method === 'GET' && seg[1] === 'tabs') return ok({ tabs: d.webTabs?.() ?? [] });
+      if (method === 'POST' && (seg[1] === 'search' || seg[1] === 'open')) {
+        const token = typeof b.token === 'string' ? b.token : undefined;
+        try {
+          const text = seg[1] === 'search' ? await d.web.search(token, b.query, b.engine) : await d.web.open(token, b.url, b.offset);
+          return ok({ text });
+        } catch (err) {
+          const e = err as Error & { status?: number };
+          return bad(e.message.slice(0, 300), e.status ?? 400);
+        }
+      }
+    }
+
     // ───── Watchtower (always-on watchers) ─────
     if (seg[0] === 'watch') {
       if (!watch) return bad('the Watchtower is not available', 501);
@@ -295,12 +324,15 @@ export function createApi(d: ApiDeps) {
         await watch.checkNow(b.watcher);
         return ok({ ok: true });
       }
+      if (method === 'POST' && seg.length === 2 && seg[1] === 'seen') { watch.markSeen(); return ok({ ok: true }); }
+      if (method === 'POST' && seg.length === 2 && seg[1] === 'read-all') return ok({ ok: true, marked: watch.markAllRead() });
       if (method === 'POST' && seg.length === 4 && seg[1] === 'cards') {
         let id: string;
         try { id = decodeURIComponent(seg[2]); } catch { return bad('invalid card id'); }
         try {
           if (seg[3] === 'wake') return ok({ ok: true, card: watch.startWake(id) });
           if (seg[3] === 'dismiss') { watch.dismiss(id, b.mute === true); return ok({ ok: true }); }
+          if (seg[3] === 'read') return ok({ ok: true, card: watch.markRead(id, b.read !== false) });
           if (seg[3] === 'sent') {
             if (typeof b.bossKey !== 'string' || !b.bossKey) return bad('bossKey is required');
             return ok({ ok: true, card: watch.markSent(id, b.bossKey.slice(0, 200)) });
@@ -366,7 +398,7 @@ export function createApi(d: ApiDeps) {
         const cfg: MeetingConfig = {
           id, title: String(b.title).slice(0, 120), agenda: String(b.agenda),
           evidence: (typeof b.evidence === 'string' ? b.evidence : '').slice(0, 12_000),
-          ...(evidenceFiles.length ? { evidenceFiles } : {}), ...(research ? { research } : {}), outcome, ...(fallbackDrafter ? { fallbackDrafter } : {}),
+          ...(evidenceFiles.length ? { evidenceFiles } : {}), ...(research ? { research } : {}), ...(b.browser === false ? { browser: false } : {}), outcome, ...(fallbackDrafter ? { fallbackDrafter } : {}),
           draftTimeoutMs: Number(b.draftTimeoutMs) || 600_000, maxRevisions: Number(b.maxRevisions) || 3,
           participants, testers, rounds, devilsAdvocate: b.devilsAdvocate === true,
           cwd, testCwd: testers.length ? testCwd : cwd, checkpointEvery: Number(b.checkpointEvery) || 20,

@@ -1,6 +1,7 @@
 // Renders a Moonshot session as its one output document: shortlist, protected wild cards, graveyard, sources.
 import type { IdeaSession } from './engine.ts';
 import { shortlistPart } from './parse.ts';
+import { pagesSection } from '../web/service.ts';
 
 const demote = (md: string) => md.replace(/^(#{1,5})\s/gm, '#$1 ');
 const oneLine = (s: string, n = 220) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -31,8 +32,11 @@ export function renderIdeaOutcome(s: IdeaSession): string {
   out.push('', '## Sources by agent', '');
   for (const seat of c.seats) {
     const doms = s.sources[seat.id] ?? [], links = s.sparks.filter((x) => x.seat === seat.id && x.url).length, blocked = s.blocked[seat.id] ?? [];
-    out.push(`- **${seat.name}:** ${links} links${doms.length ? ` from ${doms.slice(0, 12).join(', ')}` : ''}${blocked.length ? `; could not open: ${blocked.map((b) => oneLine(b, 80)).join('; ')}` : ''}`);
+    const read = s.browsed?.[seat.id]?.length ?? 0;
+    out.push(`- **${seat.name}:** ${links} links${doms.length ? ` from ${doms.slice(0, 12).join(', ')}` : ''}${read ? `; ${read} page${read === 1 ? '' : 's'} read in the browser` : ''}${blocked.length ? `; could not open: ${blocked.map((b) => oneLine(b, 80)).join('; ')}` : ''}`);
   }
+  const pages = s.browsed ? pagesSection(s.browsed, name) : '';
+  if (pages) out.push('', pages);
   if (s.bets.length) {
     out.push('', '## Best bets by participant', '');
     for (const b of s.bets) out.push(`**${name(b.seat)}**`, '', b.text, '');

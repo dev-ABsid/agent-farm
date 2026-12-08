@@ -105,3 +105,32 @@ export function cardFromNotification(
     reason: REASON_BY_KIND[kind],
   };
 }
+
+interface GhIssueEvent {
+  event?: string;
+  actor?: { login?: string } | null;
+  review_requester?: { login?: string } | null;
+  requested_reviewer?: { login?: string } | null;
+  assigner?: { login?: string } | null;
+  assignee?: { login?: string } | null;
+}
+
+/** Who asked: the latest review request or assignment aimed at `login` in a PR's or issue's events. */
+export function requesterFrom(events: unknown, kind: 'review' | 'assign', login: string | null): string | null {
+  if (!Array.isArray(events)) return null;
+  const me = (login ?? '').toLowerCase();
+  for (const e of [...(events as GhIssueEvent[])].reverse()) {
+    if (!e || typeof e !== 'object') continue;
+    if (kind === 'review' && e.event === 'review_requested') {
+      const to = e.requested_reviewer?.login?.toLowerCase();
+      if (me && to && to !== me) continue;   // a team request has no requested_reviewer: still counts
+      return e.review_requester?.login ?? e.actor?.login ?? null;
+    }
+    if (kind === 'assign' && e.event === 'assigned') {
+      const to = e.assignee?.login?.toLowerCase();
+      if (me && to && to !== me) continue;
+      return e.assigner?.login ?? e.actor?.login ?? null;
+    }
+  }
+  return null;
+}

@@ -3,7 +3,7 @@
 //   farm start                                   run the daemon (http://localhost:4800)
 //   farm hooks install|uninstall|status [acct]   Claude Code hooks in every clausona profile
 //
-//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--summary "one line"] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--wait]
+//   farm run --seat hydrogen2 --task .farm/tasks/X.md [--brief .farm/briefs/S2.md] [--room dev-1] [--label X] [--summary "one line"] [--mode tools|text] [--effort low|medium|high|xhigh|max] [--browser] [--wait]
 //   farm run --seat gpt-terra --task X.md --until "PHASE B COMPLETE" [--done-file NOTES.md] [--done-cmd "npm test"] [--max-turns 12] [--stop-at-quota 65] [--allow-fallback] [--wait]
 //   farm run --provider cursor --model deepseek-v41-flash-1017-low --prompt "…"
 //   farm runs                                    list runs        · farm cancel <runId>
@@ -115,6 +115,7 @@ async function run() {
     if (typeof f['max-turns'] === 'string') body.maxTurns = Number(f['max-turns']);
     if (typeof f['stop-at-quota'] === 'string') body.stopAtQuota = Number(f['stop-at-quota']);
     if (f['allow-fallback']) body.allowFallback = true;
+    if (f.browser) body.browser = true;   // own tab in the shared farm browser for this run
     const res = await api('POST', '/runs', body);
     if (res.loop) {
       const l = res.loop;
@@ -165,6 +166,19 @@ async function run() {
     }
     return;
   }
+  if (cmd === 'browser') {
+    // the shared farm browser: show (visible window, e.g. to log into YouTube), hide, status, stop
+    const sub = argv[1] ?? 'status';
+    if (!['show', 'hide', 'status', 'stop', 'start'].includes(sub)) { console.error('usage: farm browser show|hide|status|stop'); process.exit(1); }
+    if ((sub === 'show' || sub === 'hide' || sub === 'stop') && !argv.includes('--force')) {
+      const tabs = await fetch('http://127.0.0.1:4800/api/web/tabs').then((r) => r.json()).catch(() => ({ tabs: [] })) as { tabs: unknown[] };
+      if (tabs.tabs?.length) { console.error(`not restarting the browser: ${tabs.tabs.length} agent tab(s) are open. Wait, or pass --force.`); process.exit(1); }
+    }
+    const { spawnSync } = await import('node:child_process');
+    const r = spawnSync(join(import.meta.dirname, '..', 'skills', 'agent-farm', 'scripts', 'farm-brave.sh'), [sub], { stdio: 'inherit' });
+    process.exit(r.status ?? 1);
+  }
+
   if (cmd === 'note') {
     const text = argv.slice(1).join(' ').trim();
     if (!text) { console.error('usage: farm note "what went wrong or what felt slow"'); process.exit(1); }
@@ -276,6 +290,6 @@ async function run() {
     }
   }
   if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
-  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list | idea start|list|show|wait|cancel');
+  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list | idea start|list|show|wait|cancel | browser show|hide|status');
 }
 run();

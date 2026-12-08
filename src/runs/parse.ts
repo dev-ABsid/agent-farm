@@ -39,6 +39,13 @@ function parseTokens(u: Record<string, unknown>): TokenCounts {
 }
 
 function summarizeTool(name: string, params: Record<string, unknown>): string {
+  // farm browser calls: the board shows that the agent browsed and where, never the search words
+  const web = `${name} ${str(params.ToolName) ?? ''} ${str(params.toolName) ?? ''} ${str(params.name) ?? ''}`.toLowerCase();
+  if (web.includes('browser_search')) return '🌐 browser search';
+  if (web.includes('browser_open')) {
+    const args = isRecord(params.Arguments) ? params.Arguments : isRecord(params.args) ? params.args : isRecord(params.arguments) ? params.arguments : params;
+    try { return `🌐 browser open ${new URL(String(args.url ?? '')).hostname}`.slice(0, MAX_SUMMARY); } catch { return '🌐 browser open'; }
+  }
   const filePath =
     str(params.file_path) ??
     str(params.path) ??

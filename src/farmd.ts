@@ -32,6 +32,8 @@ import { createTurnRunner } from './meeting/turn-runner.ts';
 import { resetWorktree, removeWorktree } from './meeting/worktree.ts';
 import { renderOutcome } from './meeting/outcome.ts';
 import { createApi } from './api.ts';
+import { createFarmBrowser } from './web/browser.ts';
+import { createWebService, pagesSection } from './web/service.ts';
 import { initFarmLog, flog } from './logging/farm-log.ts';
 import { createHistory, type PhaseMark } from './logging/history.ts';
 import type { AccountRecord, AgentEvent, AgentRecord, FarmMessage } from './core/types.ts';
@@ -283,8 +285,29 @@ export async function main() {
 
   // ───── meetings ─────
   const textSandbox = join(HOME, 'sandbox-empty'); mkdirSync(textSandbox, { recursive: true });
+  // ───── farm browser: one long-lived Brave for meeting and Moonshot agents, one tab per agent, closed when its work ends ─────
+  const farmBrowser = createFarmBrowser({
+    launcher: join(ROOT, 'skills', 'agent-farm', 'scripts', 'farm-brave.sh'),
+    stateFile: join(HOME, 'browser', 'tabs.json'),
+    isActive: (owner) => {
+      const [kind, id] = owner.split(':');
+      if (kind === 'mtg') { const st = engine.get(id)?.state; return !!st && st !== 'finalized' && st !== 'ended'; }
+      if (kind === 'run') return runner.get(id)?.status === 'running';
+      return true;   // Moonshot sessions close their own tabs; the idle limit covers the rest
+    },
+  });
+  const web = createWebService({ browser: farmBrowser, home: HOME, mcpScript: join(ROOT, 'src', 'web', 'mcp.ts') });
+  farmBrowser.sweepLeftovers().catch((err) => flog('warn', 'web', `[web] could not sweep old tabs: ${(err as Error).message}`));
+  runner.onUpdate((run) => { if (run.status !== 'running' && run.spec.browser?.owner?.startsWith('run:')) void web.end(run.spec.browser.owner, false); });
+
   const turnRunner = createTurnRunner(runner, {
     claudeDirs: () => claudeDirs, codexHomes, textSandbox,
+    browserFor: async (meetingId, seat, mode) => {
+      const cfg = engine.get(meetingId)?.config;
+      if (!cfg || cfg.browser === false) return undefined;
+      const k = cfg.participants.findIndex((p) => p.id === seat.id);
+      return web.grant(`mtg:${meetingId}:${seat.id}`, seat.provider, mode, k % 2 ? 'bing' : 'google');
+    },
     beforeTools: async (cwd) => { const cfg = meetingCwds.get(cwd); if (cfg && cfg.testCwd !== cfg.cwd) await resetWorktree(cfg.cwd, cwd); },
     onFinished: (accountId, _provider, t) => addMetered(accountId, t.in + t.out),
   });
@@ -302,12 +325,14 @@ export async function main() {
         const file = join(dir, 'outcome.md');
         try {
           mkdirSync(dir, { recursive: true });
-          writeFileSync(file, renderOutcome(snap, new Date()), 'utf8');
+          const pages = pagesSection(web.pagesFor(`mtg:${snap.config.id}:`), (id) => snap.config.participants.find((p) => p.id === id)?.name ?? id);
+          writeFileSync(file, renderOutcome(snap, new Date()) + (pages ? `\n${pages}` : ''), 'utf8');
           publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized · ${snap.config.outcome ?? 'plan'} v${snap.plan.version} saved to ${file}` }));
         } catch (err) {
           publish(store.commitFeed({ kind: 'meeting.finalized', text: `meeting ${snap.config.id} finalized (failed to write ${file}: ${(err as Error).message})` }));
         }
       }
+      if (ev.state === 'finalized' || ev.state === 'ended') void web.end(`mtg:${ev.meetingId}:`);
       if ((ev.state === 'finalized' || ev.state === 'ended') && snap && snap.config.testCwd !== snap.config.cwd) {
         meetingCwds.delete(snap.config.testCwd);
         removeWorktree(snap.config.cwd, snap.config.testCwd).catch((err) => flog('warn', 'meeting.worktree', `[meeting ${snap.config.id}] worktree cleanup failed: ${(err as Error).message}`, { meetingId: snap.config.id }));
@@ -330,6 +355,7 @@ export async function main() {
   const api = createApi({
     runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
     isEnabled, setAccountEnabled, loops, history, ideasDir: join(HOME, 'ideas'),
+    web, webTabs: () => farmBrowser.list(),
     watchDir: join(HOME, 'watch'),
     gh: (args) => new Promise((res) => {
       execFile('gh', args, { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
@@ -437,6 +463,7 @@ export async function main() {
   const timers = [
     setInterval(tail, TAIL_EVERY), setInterval(titles, 15_000), setInterval(decay, DECAY_EVERY),
     setInterval(() => usage(), USAGE_EVERY), setInterval(() => store.prune(Date.now()), PRUNE_EVERY),
+    setInterval(() => { farmBrowser.janitor().catch(() => {}); }, 60_000),
   ];
   usage();
   flog('info', 'farmd.start', `farmd listening on http://localhost:${server.port}  (db: ${join(HOME, 'farm.db')})`, { port: server.port, pid: process.pid });

@@ -1,6 +1,8 @@
 // TurnRunner on top of the Runner (owned by the boss): one meeting turn = one fresh CLI run.
 import { randomUUID } from 'node:crypto';
-import type { Runner, RunSpec, TurnRunner } from '../core/contracts-s2.ts';
+import type { Runner, RunMode, RunSpec, Seat, TurnRunner } from '../core/contracts-s2.ts';
+import { BROWSER_NOTE } from '../web/service.ts';
+import type { BrowserGrant } from '../web/service.ts';
 
 export function createTurnRunner(runner: Runner, opts: {
   claudeDirs: () => Map<string, string>;          // accountId → CLAUDE_CONFIG_DIR
@@ -8,6 +10,7 @@ export function createTurnRunner(runner: Runner, opts: {
   beforeTools?: (cwd: string) => void | Promise<void>;            // e.g. refresh the testers' scratch copy
   textSandbox?: string;                           // empty dir for chat-only Antigravity turns
   onFinished?: (accountId: string, provider: string, tokens: { in: number; out: number }) => void;
+  browserFor?: (meetingId: string, seat: Seat, mode: RunMode) => Promise<BrowserGrant | undefined>;   // participants' shared-browser tab
 }): TurnRunner {
   return {
     run(seat, prompt, o) {
@@ -28,6 +31,12 @@ export function createTurnRunner(runner: Runner, opts: {
       let started = false, cancelled = false;
       const done = (async () => {
         if (o.role === 'tester' && opts.beforeTools) { try { await opts.beforeTools(o.cwd); } catch { /* run anyway */ } }
+        if (cancelled) return { ok: false, text: '', error: 'cancelled' };
+        const meetingId = (o as { meetingId?: string }).meetingId;
+        if (opts.browserFor && meetingId && o.role === 'participant') {
+          const g = await opts.browserFor(meetingId, seat, o.mode).catch(() => undefined);
+          if (g) { spec.browser = g; spec.prompt = `${BROWSER_NOTE}\n\n${spec.prompt}`; }
+        }
         if (cancelled) return { ok: false, text: '', error: 'cancelled' };
         const off = runner.onUpdate((run, u) => { if (run.id === id) o.onUpdate(u); });
         try {

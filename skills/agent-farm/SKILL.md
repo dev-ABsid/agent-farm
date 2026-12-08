@@ -165,6 +165,15 @@ Wild cards skip any vote. Output: `<cwd>/.farm/ideas/<id>/outcome.md` (Shortlist
 agent · Best bets). The agents sit in the **Moonshot** room; its header shows ideas and phase, click it for the document.
 The user picks the team. A session of 5 agents is about 16 runs and 5–15 minutes.
 
+## 3b2. Farm browser (meeting and Moonshot agents)
+
+Agents in meetings and Moonshot sessions get a real browser as two tools, `browser_search` (Google or Bing) and
+`browser_open` (reads any public page, including Reddit and YouTube), on top of their own web search. It is one shared
+Brave with its own profile, so logins persist: `farm browser show` opens it visibly to log in (only when no agent tab is
+open), `farm browser hide` hides it again, `farm browser status` shows tabs and memory. Each agent keeps one tab for the
+session; tabs close when the meeting ends or the session finishes. Pass `"browser": false` in a meeting or idea config
+for anything that touches SmileShape case data. Plain `farm run` can opt in with `"browser": true` in the API body.
+
 ## 3c. Watchtower (always-on watchers, no boss)
 
 The second building (top-bar `Farm | Watchtower`, key `B`). Free scripts check GitHub (notifications every 5 min, your

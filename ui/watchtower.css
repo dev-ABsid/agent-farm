@@ -225,38 +225,82 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
   background:var(--s4);border:1px solid color-mix(in srgb,var(--watch, var(--sign)) 45%,transparent);font-family:var(--font);font-weight:600;font-size:12px;line-height:1.2;
   color:color-mix(in srgb,var(--watch, var(--sign)) 70%,var(--text));white-space:nowrap}
 .wt-plaque svg{width:13px;height:13px;flex:none;opacity:.85}
-.wt-dock-h{position:relative;z-index:1;display:flex;align-items:center;gap:10px;min-width:0;padding:2px 4px 8px;font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
+.wt-dock-h{position:relative;z-index:1;display:flex;align-items:center;gap:10px;min-width:0;padding:2px 4px 9px;font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
 .wt-dock-h b{color:var(--text);font-weight:600}
-.wt-dock-h .need b{color:var(--warn)}
+.wt-dock-h .busy{display:inline-flex;align-items:center;gap:5px}
+.wt-dock-h .busy i{width:6px;height:6px;border-radius:50%;background:var(--watch, var(--sign));animation:wt-blink 1.4s ease-in-out infinite}
 .wt-dock-h .right{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dim)}
 .wt-dock-h .right.bad{color:var(--bad)}
+@keyframes wt-blink{50%{opacity:.3}}
+/* filter tabs: one segmented control, the count rides in each tab */
+.wt-tabs{display:inline-flex;flex:none;padding:2px;border-radius:9px;border:1px solid var(--line-2);background:var(--s2)}
+.wt-tab{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:7px;font:600 11px/1 var(--font);color:var(--muted);cursor:pointer;transition:background .15s,color .15s}
+.wt-tab b{min-width:16px;padding:1px 5px;border-radius:999px;font:600 10px/1.3 var(--mono);text-align:center;color:var(--muted);background:var(--s3)}
+.wt-tab:hover{color:var(--text)}
+.wt-tab.on{color:var(--text);background:var(--s4);box-shadow:inset 0 0 0 1px var(--line-2)}
+.wt-tab.on b{color:var(--bg);background:var(--watch, var(--sign))}
+.wt-tab:focus-visible{outline:2px solid var(--watch, var(--sign));outline-offset:1px}
+.wt-allread{flex:none}
+.wt-allread svg,.wt-readbtn svg{width:13px;height:13px;flex:none}
+/* pages: 12 cards each */
+.wt-pager{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 6px 12px;border-top:1px dashed var(--line);font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+.wt-pager[hidden]{display:none}
+.wt-pg-nav{display:inline-flex;align-items:center;gap:3px}
+.wt-pg{min-width:24px;height:24px;padding:0 6px;border-radius:7px;border:1px solid transparent;font:600 11px/1 var(--mono);color:var(--muted);cursor:pointer}
+.wt-pg:hover:not([disabled]){color:var(--text);border-color:var(--line-2)}
+.wt-pg.on{color:var(--text);border-color:color-mix(in srgb,var(--watch, var(--sign)) 55%,transparent);background:color-mix(in srgb,var(--watch, var(--sign)) 12%,transparent)}
+.wt-pg.arrow{font-size:15px}
+.wt-pg[disabled]{opacity:.35;cursor:default}
+.wt-pg:focus-visible{outline:2px solid var(--watch, var(--sign));outline-offset:1px}
+.wt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wt-cards{position:relative;z-index:1;flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));
   align-content:start;align-items:start;gap:10px;padding:2px 4px 16px;scrollbar-width:thin}
-.wt-card{--sc:var(--line-2);position:relative;min-width:0;padding:9px 11px 9px 13px;border-radius:12px;border:1px solid var(--line);
+.wt-card{--sc:var(--line-2);position:relative;min-width:0;height:212px;padding:9px 11px 50px 13px;border-radius:12px;border:1px solid var(--line);
   background:color-mix(in srgb,var(--s4) 88%,transparent);transition:border-color .25s,opacity .25s,box-shadow .25s;animation:wt-card-in .3s ease-out}
-.wt-card::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--sc)}
+.wt-card.open{height:auto;min-height:212px}
+.wt-failnote,.wt-sentnote{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.wt-state.icon{display:inline-grid;place-items:center;width:22px;height:18px;padding:0}
+.wt-state.icon svg{width:13px;height:13px}
+.wt-card::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:3px;border-radius:2px;background:transparent}
+.wt-card.unread::before{background:var(--watch, var(--sign))}
+.wt-card:not(.unread):not(.st-reading){opacity:.55;border-color:var(--line);background:color-mix(in srgb,var(--s3) 70%,transparent)}
+.wt-card:not(.unread):not(.st-reading):is(:hover,:focus-within,.menu-open){opacity:.8}
+.wt-card:not(.unread) .wt-title{font-weight:500;color:var(--muted)}
+.wt-card:not(.unread) .wt-summary{color:var(--muted)}
+.wt-card:not(.unread) .wt-state{background:none;color:var(--muted);border-color:var(--line-2)}
+.wt-card:not(.unread) .wt-kind{color:var(--dim)}
+.wt-card:not(.unread) .wt-srcw{opacity:.6}
+/* the moment a card is marked read: a short check flash so the change is felt, not only seen */
+.wt-card.just-read{animation:wt-just-read .7s ease-out}
+.wt-card.just-read::after{content:"\2713  Read";position:absolute;top:8px;right:10px;padding:2px 8px;border-radius:999px;font:700 10px/1.4 var(--mono);letter-spacing:.08em;
+  color:var(--bg);background:var(--watch, var(--sign));animation:wt-just-read-tag .9s ease-out forwards;pointer-events:none}
+@keyframes wt-just-read{0%{box-shadow:0 0 0 2px var(--watch, var(--sign));opacity:1}100%{box-shadow:0 0 0 0 transparent}}
+@keyframes wt-just-read-tag{0%,55%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-4px)}}
 .wt-card.st-new{--sc:var(--warn)}
 .wt-card.st-ready{--sc:var(--warn);border-color:color-mix(in srgb,var(--warn) 32%,var(--line))}
 .wt-card.st-failed{--sc:var(--bad);border-color:color-mix(in srgb,var(--bad) 30%,var(--line))}
 .wt-card.st-reading{--sc:var(--acc);border-color:color-mix(in srgb,var(--acc) 32%,var(--line));box-shadow:0 0 24px -12px var(--acc)}
-.wt-card.st-sent{--sc:transparent;opacity:.62}
-.wt-card.st-sent:hover,.wt-card.st-sent:focus-within{opacity:1}
 .wt-card.hl{border-color:var(--sc)}
 .wt-card.leaving{opacity:0;transform:translateX(12px);transition:opacity .2s,transform .2s}
 @keyframes wt-card-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.wt-c-top{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--muted)}
+.wt-c-top{display:flex;align-items:center;gap:7px;min-width:0;min-height:22px;font-size:12px;color:var(--muted)}
 .wt-kind{flex:none;width:14px;height:14px;color:var(--muted)}
 .st-new .wt-kind,.st-ready .wt-kind{color:var(--warn)} .st-failed .wt-kind{color:var(--bad)} .st-reading .wt-kind{color:var(--acc)}
-.wt-reason{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wt-ref{flex:none;font-family:var(--mono);font-size:10.5px;color:var(--text);white-space:nowrap}
-.wt-age{flex:none;font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap}
-.wt-state{margin-left:auto;flex:none;font-family:var(--mono);font-size:9px;font-weight:700;letter-spacing:.14em;padding:1px 6px;border-radius:5px;color:var(--sc);border:1px solid color-mix(in srgb,var(--sc) 50%,transparent)}
+.wt-dot{display:none;flex:none;width:8px;height:8px;border-radius:50%;background:var(--watch, var(--sign));box-shadow:0 0 6px color-mix(in srgb,var(--watch, var(--sign)) 70%,transparent)}
+.wt-card.unread .wt-dot{display:block}
+.wt-srcw{display:inline-flex;flex:none;color:var(--text);opacity:.85}
+.wt-src{width:17px;height:17px}
+.wt-why{display:flex;align-items:center;gap:6px;min-width:0;margin-top:5px;font-size:11.5px;color:var(--muted)}
+.wt-why span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt-ref{min-width:0;font-family:var(--mono);font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt-age{margin-left:auto;flex:none;font-family:var(--mono);font-size:11px;color:var(--dim);white-space:nowrap}
+.wt-state{flex:none;font-family:var(--mono);font-size:9px;font-weight:700;letter-spacing:.14em;padding:1px 6px;border-radius:5px;color:var(--sc);border:1px solid color-mix(in srgb,var(--sc) 50%,transparent)}
 .st-ready .wt-state{background:var(--warn);border-color:var(--warn);color:var(--bg)}
 .st-sent .wt-state{color:var(--muted);border-color:var(--line-2)}
-.wt-title{margin-top:4px;font-size:13px;font-weight:600;line-height:1.3;color:var(--text);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.wt-title{margin-top:3px;font-size:13px;font-weight:600;line-height:1.3;color:var(--text);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .wt-from{margin-top:1px;font-family:var(--mono);font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wt-summary{margin-top:7px;font-size:12px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
-.wt-summary.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.wt-summary.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .wt-linkbtn{font-family:var(--mono);font-size:10.5px;color:var(--watch, var(--sign));cursor:pointer;padding:0}
 .wt-linkbtn:hover{text-decoration:underline;text-underline-offset:2px}
 .wt-draft-t{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:1px 0;font-family:var(--mono);font-size:10.5px;color:var(--muted);cursor:pointer}
@@ -276,9 +320,17 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
 .wt-failnote{margin-top:7px;font-size:11.5px;line-height:1.4;color:var(--bad)}
 .wt-sentnote{margin-top:7px;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wt-sentnote b{color:var(--text);font-weight:600}
-.wt-receipt{margin-top:7px;padding-top:6px;border-top:1px dashed var(--line);font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt-receipt{font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wt-receipt i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--acc,var(--dim));margin-right:6px;vertical-align:0;opacity:.85}
-.wt-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:8px}
+.wt-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+/* footer: the receipt line rests there; the buttons take its place while the card is hovered or focused */
+.wt-foot{position:absolute;left:13px;right:11px;bottom:8px;display:grid;align-items:center;min-height:26px;padding-top:6px;border-top:1px dashed var(--line)}
+.wt-foot>*{grid-area:1/1;min-width:0}
+.wt-foot .wt-receipt{transition:opacity .15s}
+.wt-foot .wt-actions{opacity:0;visibility:hidden;transition:opacity .15s,visibility 0s .15s}
+.wt-card:is(:hover,:focus-within,.menu-open) .wt-foot .wt-actions{opacity:1;visibility:visible;transition:opacity .15s}
+.wt-card:is(:hover,:focus-within,.menu-open) .wt-foot .wt-receipt{opacity:0}
+@media (pointer:coarse){.wt-foot .wt-actions{opacity:1;visibility:visible}.wt-foot .wt-receipt{display:none}}
 .wt-btn{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:7px;border:1px solid var(--line-2);background:var(--s3);color:var(--text);
   font:600 11px/1 var(--font);text-decoration:none;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
 .wt-btn:hover{border-color:var(--muted)}
@@ -293,6 +345,7 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
 .wt-pop.end{margin-left:auto}
 .wt-split .wt-btn:first-of-type{border-radius:7px 0 0 7px}
 .wt-split .wt-btn+.wt-btn{border-radius:0 7px 7px 0;padding:0 6px}
+.wt-split .wt-btn:only-of-type{border-radius:7px}
 .wt-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:30;min-width:190px;max-width:270px;padding:4px;border-radius:10px;border:1px solid var(--line-2);
   background:var(--s2);box-shadow:0 14px 34px -12px color-mix(in srgb,var(--bg) 90%,transparent);animation:wt-fade .12s ease-out}
 .wt-menu.right{left:auto;right:0}
@@ -307,6 +360,7 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
 .wt-empty .wt-clerk{width:44px;height:44px}
 .wt-empty b{font-family:var(--fun);font-size:15px;font-weight:600;letter-spacing:.04em;color:var(--text)}
 .wt-empty span{font-size:12px;color:var(--muted)}
+.wt-empty .wt-btn{margin-top:4px}
 .wt-empty small{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
 .wt.is-disabled .wt-tower,.wt.is-disabled .wt-lantern{opacity:.55;filter:saturate(.3)}
 @keyframes wt-fade{from{opacity:0}to{opacity:1}}

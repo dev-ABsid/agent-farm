@@ -27,6 +27,7 @@
 <script src="characters.js"></script>
 <script src="markdown.js"></script>
 <script src="moonshot.js"></script>
+<script src="tooltip.js"></script>
 <link rel="stylesheet" href="watchtower.css">
 <script src="watchtower.js"></script>
 <script src="use-score.js"></script>
@@ -655,7 +656,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .cseat.typing,.cseat.thinking,.cseat.running-tests{background:rgba(140,160,255,.06)}
 .cseat.tester b::before{content:"🧪 ";font-size:9px}
 .chat-body-wrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
-.chat-body{flex:1;overflow:auto;padding:10px 12px}
+.chat-body{flex:1;overflow-y:auto;overflow-x:hidden;padding:10px 12px}
 .chat-list{display:flex;flex-direction:column;gap:9px;min-height:100%}
 .chat-new-pill{position:absolute;bottom:10px;left:50%;transform:translateX(-50%) translateY(8px);opacity:0;pointer-events:none;background:#1a2250;color:var(--meet);border:1px solid color-mix(in srgb,var(--meet) 55%,transparent);border-radius:999px;padding:4px 12px;font-family:var(--mono);font-size:11px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.5);transition:opacity .2s ease,transform .2s ease;z-index:5}
 .chat-new-pill.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
@@ -663,7 +664,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 @keyframes av-bounce{0%{transform:scale(.85) translateY(4px)}60%{transform:scale(1.08) translateY(-2px)}100%{transform:scale(1) translateY(0)}}
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
 @keyframes vote-enter{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:translateX(0)}}
-.msg{display:grid;grid-template-columns:34px 1fr;gap:8px}
+.msg{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px}
+.msg>*{min-width:0}
 /* seat focus (instant, no transitions) */
 .cseat{cursor:pointer}
 .cseat.dim,.mseat.dim{opacity:.35}
@@ -693,7 +695,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .md .md-h{font-family:var(--fun);font-weight:700;color:var(--text);font-size:13px;margin:8px 0 3px}.md .md-h1{font-size:15px}.md .md-h2{font-size:14px}.md>.md-h:first-child{margin-top:0}
 .md b{color:var(--text);font-weight:700}.md i{font-style:italic}.md s{opacity:.7}
 .md a{color:var(--cursor);text-decoration:underline;text-underline-offset:2px}
-.md code.md-code{font-family:var(--mono);font-size:.92em;background:color-mix(in srgb,var(--text) 8%,transparent);border:1px solid var(--line);border-radius:4px;padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.md code.md-code{font-family:var(--mono);font-size:.92em;background:color-mix(in srgb,var(--text) 8%,transparent);border:1px solid var(--line);border-radius:4px;padding:0 4px;overflow-wrap:anywhere;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .md pre.md-pre{font-family:var(--mono);font-size:11.5px;line-height:1.45;white-space:pre;overflow:auto;background:color-mix(in srgb,var(--bg) 70%,transparent);border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin:4px 0 6px}
 .md ul.md-l,.md ol.md-l{margin:2px 0 6px;padding-left:18px}.md li{margin:1px 0}.md li.sub{margin-left:16px;list-style-type:circle}
 .md blockquote{margin:4px 0 6px;padding:1px 0 1px 9px;border-left:2px solid var(--line-2);color:var(--muted)}
@@ -730,7 +732,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .vote-row.collapsible.expanded .vnote{white-space:pre-wrap;flex-basis:100%;order:4;padding-left:4px}
 .vote-row .msg-more{margin-top:0;flex:none;font-size:10px}
 .sysnote{align-self:center;font-family:var(--mono);font-size:10.5px;color:var(--dim);padding:3px 10px;border-radius:999px;border:1px dashed var(--line-2);max-width:92%;text-align:center}
-.typing-row{display:grid;grid-template-columns:34px 1fr;gap:8px;align-items:start;font-size:12px;color:var(--muted);overflow:hidden;max-height:220px;transition:max-height .24s ease,opacity .2s ease,margin .24s ease}
+.typing-row{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;align-items:start;font-size:12px;color:var(--muted);overflow:hidden;max-height:220px;transition:max-height .24s ease,opacity .2s ease,margin .24s ease}
 .typing-row.collapsing{max-height:0;opacity:0;margin-top:-9px;pointer-events:none}
 .typing-row .av{width:34px}
 .dots{display:inline-flex;gap:3px;vertical-align:middle;margin-left:4px} .dots i{width:5px;height:5px;border-radius:50%;background:var(--muted);animation:tdot 1.2s infinite} .dots i:nth-child(2){animation-delay:.2s} .dots i:nth-child(3){animation-delay:.4s}
@@ -881,6 +883,21 @@ html[data-theme] .table{background:radial-gradient(70% 45% at 50% 56%,color-mix(
 .pg-rs{font-size:12.5px;color:var(--muted);white-space:nowrap;min-height:16px}
 .pg-rs b,.pb-r b{font-family:var(--mono);font-weight:700;color:var(--text)}
 .pg-rs b.soon,.pb-r b.soon{color:var(--use80)}
+/* themed tooltip (ui/tooltip.js): small heading, the value in the display font, a footnote; accent bar in the meter colour */
+.af-tip{position:fixed;z-index:300;left:0;top:0;max-width:280px;display:flex;flex-direction:column;gap:1px;padding:9px 12px 8px;border-radius:10px;
+  background:color-mix(in srgb,var(--panel) 97%,transparent);border:1px solid var(--line-2);pointer-events:none;
+  box-shadow:0 14px 32px -12px color-mix(in srgb,var(--bg) 90%,transparent),0 0 0 1px color-mix(in srgb,var(--tip-acc,var(--sign)) 10%,transparent);
+  opacity:0;transform:translateY(3px);transition:opacity .12s ease,transform .12s ease}
+.af-tip.below{transform:translateY(-3px)}
+.af-tip.on{opacity:1;transform:none}
+.af-tip::before{content:"";position:absolute;left:12px;right:12px;top:-1px;height:2px;border-radius:0 0 2px 2px;background:var(--tip-acc,var(--sign))}
+.af-tip::after{content:"";position:absolute;left:var(--tip-x,50%);bottom:-5px;width:8px;height:8px;margin-left:-4px;background:var(--panel);border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);transform:rotate(45deg)}
+.af-tip.below::after{bottom:auto;top:-5px;transform:rotate(225deg)}
+.af-tip small{font-family:var(--mono);font-size:9.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.af-tip b{font-family:var(--fun);font-size:14.5px;font-weight:600;color:var(--text);white-space:nowrap}
+.af-tip span{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.af-tip span.soon{color:var(--use80)}
+@media (prefers-reduced-motion:reduce){.af-tip{transition:none}}
 .gridcol .hr{margin-top:6px;padding-top:5px}
 .gridcol .hr-l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
 .gridcol .feeds{align-items:center}
@@ -1518,7 +1535,16 @@ function fillCells(cells, used) {
   cells.forEach((c, i) => { const lit = i < full, pt = i === full && part > 0; c.classList.toggle("lit", lit); c.classList.toggle("edge", lit && i === full - 1 && !part); c.classList.toggle("part", pt); if (pt) c.style.setProperty("--pf", `${part * 10}%`); });
 }
 function resetWhen(ms) { const t = now() + ms; return ms < 20 * HR ? hhmm(t).replace(/\s?(AM|PM)$/, '<span class="ap">$1</span>') : ms < 6.5 * DAY ? new Date(t).toLocaleDateString([], { weekday: "short" }) : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" }); }
-const resetAtText = ms => { const t = new Date(now() + ms); return `${t.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}, ${hhmm(t)}`; };
+const resetAtText = ms => { const t = new Date(now() + ms); return `${t.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} · ${hhmm(t)}`; };
+// reset tooltips use the themed tooltip (ui/tooltip.js); without a reset time the plain title stays
+function setTip(el, ms, heading, plain) {
+  if (ms == null) { delete el.dataset.tip; el.title = plain; return; }
+  el.removeAttribute("title");
+  el.dataset.tipH = heading;
+  el.dataset.tip = `Resets ${resetAtText(ms)}`;
+  el.dataset.tipSub = `in ${fmtDur(ms)}`;
+  if (ms < HR) el.dataset.tipSoon = "1"; else delete el.dataset.tipSoon;
+}
 function setHTML(el, html) { if (el && el._h !== html) { el._h = html; el.innerHTML = html; } }
 /* ---- best backup cell to use now: the scoring lives in use-score.js (shared with the skill's status.mjs) ---- */
 function renderUseNext() {
@@ -1943,7 +1969,7 @@ function renderAccounts() {
         bt.pct.textContent = dead ? "—" : `${p % 1 ? p.toFixed(1) : Math.round(p)}`;
         const ms = dead || noReset || !resetAt ? null : resetAt - now();
         setHTML(bt.rst, dead ? "" : ms == null ? "never expires" : `resets <b class="${ms < HR ? "soon" : ""}">${resetWhen(ms)}</b>`);
-        bt.col.title = ms == null ? "" : `Resets ${resetAtText(ms)} (in ${fmtDur(ms)})`;
+        setTip(bt.col, ms, `${bt.lbl?.textContent?.trim() || (key === "session" ? "5h" : "Weekly")} · ${acc.label}`, "");
       };
       e.batts.weekly.col.style.display = w ? "" : "none";
       if (w) setBatt(e.batts.weekly, usedPct(w), "weekly", w.resetAt, w.missing, w.noReset);
@@ -1965,7 +1991,7 @@ function renderAccounts() {
         me.pct.textContent = dead ? "—" : `${u % 1 ? u.toFixed(1) : Math.round(u)}%`;
         const ms = dead || m.noReset || !m.resetAt ? null : m.resetAt - now();
         setHTML(me.r, dead ? "" : ms == null ? "no reset" : `<b class="${ms < HR ? "soon" : ""}">${resetWhen(ms)}</b>`);
-        me.row.title = ms == null ? m.label : `${m.label} · resets ${resetAtText(ms)} (in ${fmtDur(ms)})`;
+        setTip(me.row, ms, `${m.label} · ${acc.label}`, m.label);
       }
       setHTML(e.note, acc.noReading ? esc(acc.note || "no reading") : "");
     }
