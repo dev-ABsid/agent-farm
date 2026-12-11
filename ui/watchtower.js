@@ -6,20 +6,22 @@
 "use strict";
 
 const POLL_SHOW = 5000, POLL_HIDE = 30000, PING_MS = 1400, CHECK_MS = 10000, FLY_MS = 900, FLY_CAP = 1000, STAGGER = 250;
-const DESKS = ["github", "stale"];
+const DESKS = ["github", "stale", "slack"];
 const HEALTHS = { ok: 1, late: 1, broken: 1, off: 1 };
 const STATES = { new: 1, reading: 1, ready: 1, failed: 1, sent: 1 };
-const KIND_PLURAL = { mention: "mentions", review: "review requests", assign: "assignments", ci: "CI failures", stale: "stale PR alerts" };
+const KIND_PLURAL = { mention: "mentions", review: "review requests", assign: "assignments", ci: "CI failures", stale: "stale PR alerts", dm: "DMs", thread: "thread replies" };
 const KIND_PATH = {
   mention: `<circle cx="8" cy="8" r="2.6"/><path d="M10.6 8v1.2a1.9 1.9 0 0 0 3.8 0V8a6.4 6.4 0 1 0-2.5 5.1"/>`,
   review: `<path d="M1.8 8s2.3-4.3 6.2-4.3S14.2 8 14.2 8s-2.3 4.3-6.2 4.3S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.9"/>`,
   assign: `<circle cx="6.5" cy="5.2" r="2.4"/><path d="M2.2 13.5c.5-2.6 2.2-3.9 4.3-3.9 1.1 0 2.1.3 2.9 1M10.5 12h4M12.8 10l1.9 2-1.9 2"/>`,
   ci: `<circle cx="8" cy="8" r="5.8"/><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"/>`,
   stale: `<path d="M4.5 2.5h7M4.5 13.5h7M5.3 2.5c0 3 5.4 3.2 5.4 5.5s-5.4 2.5-5.4 5.5M10.7 2.5c0 3-5.4 3.2-5.4 5.5s5.4 2.5 5.4 5.5"/>`,
+  dm: `<path d="M2.5 3.5h11v7.2H7l-3 2.6v-2.6H2.5z"/>`,
+  thread: `<path d="M1.8 2.8h8.4v5.4H5.4L3 10.2v-2H1.8z"/><path d="M12.2 5.6h2v5.6h-1.2v2l-2.4-2H6.8"/>`,
 };
 const PAGE_SIZE = 12;
 const FILTERS = ["unread", "read", "all"];
-const KIND_LABEL = { mention: "Mentioned you", review: "Review request", assign: "Assigned to you", ci: "CI failed", stale: "Stale PR" };
+const KIND_LABEL = { mention: "Mentioned you", review: "Review request", assign: "Assigned to you", ci: "CI failed", stale: "Stale PR", dm: "Sent you a DM", thread: "Replied in your thread" };
 // GitHub mark: Primer Octicons (MIT). Slack: a plain pinwheel in the same weight, for the Slack watcher.
 const SOURCE = {
   github: { name: "GitHub", svg: `<svg class="wt-src" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>` },
@@ -35,14 +37,14 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 let opts = {}, live = false, shown = false, booted = false, bound = false, summary = null, unreachable = false;
 let host = null, attentionFn = null, lastAttention = null, pollTimer = null, tickTimer = null, pollGen = 0;
 const agents = new Map();
-const slot = { github: null, stale: null };
+const slot = { github: null, stale: null, slack: null };
 const checking = new Map();
 const pingUntil = new Map();
 const draftOpen = new Set();
 const summaryOpen = new Set();
 let lettersFn = null, lastLetters = null;
 let filter = FILTERS.includes(localStorage.getItem("af-wt-filter")) ? localStorage.getItem("af-wt-filter") : "unread", page = 0, seenPosting = false;
-let openMenu = null, hlRun = null, currentDesk = { github: [], stale: [] };
+let openMenu = null, hlRun = null, currentDesk = { github: [], stale: [], slack: [] };
 let flyQueue = [], flyTimer = null, flyGen = 0, pumping = false;
 
 function watchHost() {
@@ -108,10 +110,12 @@ function repoName(repo) {
   return i >= 0 ? s.slice(i + 1) : s;
 }
 function refText(card) {
+  if (card.watcher === "slack") return String(card.repo || "Slack");
   const name = repoName(card.repo);
   return card.number == null ? `${name} · CI` : `${name}#${card.number}`;
 }
 function refTitle(card) {
+  if (card.watcher === "slack") return `Slack · ${card.repo || ""}`;
   return card.number == null ? String(card.repo || "") : `${card.repo}#${card.number}`;
 }
 function healthOf(w) {
@@ -231,10 +235,11 @@ function leavePose(agent) {
   return st === "failed" || st === "timeout" || st === "cancelled" || st === "error" ? "error" : "done";
 }
 function floorIdFor(card) {
+  if (card?.watcher === "slack" && watchers().some(w => w.id === "slack")) return "slack";
   return card?.kind === "stale" && watchers().some(w => w.id === "stale") ? "stale" : "github";
 }
 function deskMap() {
-  const out = { github: [], stale: [] };
+  const out = { github: [], stale: [], slack: [] };
   const seen = new Set();
   for (const card of cards()) {
     if (card.state !== "reading" || !card.agent || card.agent.endedAt) continue;
@@ -614,10 +619,10 @@ function foundTitle(w) {
 }
 function floorHTML(w, occ, extras, health) {
   const name = w.name || w.id;
-  const checkable = (w.id === "github" || w.id === "stale") && summary?.enabled !== false;
+  const checkable = DESKS.includes(w.id) && summary?.enabled !== false;
   const btnTitle = w.id === "janitor" ? "The Janitor checks the other scripts" : `Check ${name} now`;
   const aria = checkable ? `${name} script: check now` : `${name} script`;
-  const desk = w.id === "github" || w.id === "stale";
+  const desk = DESKS.includes(w.id);
   let visit = "", link = "", more = "", tag = "";
   if (desk) {
     link = `<i class="wt-link${occ && occ.phase === "in" ? " on" : ""}" aria-hidden="true"></i>`;
@@ -637,7 +642,7 @@ function floorHTML(w, occ, extras, health) {
   const err = health === "broken" && w.lastError ? `<div class="wt-err" title="${esc(w.lastError)}">${esc(w.lastError)}</div>` : "";
   const second = w.id === "janitor" ? janitorLine() : `<span title="${esc(foundTitle(w))}">found <b>${Number(w.found) || 0}</b></span>`;
   return `<div class="wt-fl-h"><span class="wt-fl-ico" aria-hidden="true">${esc(w.icon || "")}</span><b class="wt-fl-name">${esc(name)}</b><span class="wt-health">${esc(health)}</span><span class="wt-next">${esc(nextText(w))}</span></div>`
-    + `<div class="wt-fl-b"><div class="wt-desk"><span class="wt-kindtag" title="A plain script. It costs no quota.">SCRIPT</span>`
+    + `<div class="wt-fl-b"><div class="wt-desk">${w.id === "slack" ? `<span class="wt-kindtag" title="Each check is one small read-only Claude run (the Slack connector only answers Claude). It uses a little quota.">AGENT</span>` : `<span class="wt-kindtag" title="A plain script. It costs no quota.">SCRIPT</span>`}`
     + `<button class="wt-clerk-btn" type="button"${checkable ? ` data-act="check" data-watcher="${esc(w.id)}"` : " disabled"} title="${esc(btnTitle)}" aria-label="${esc(aria)}">${clerkSVG(health)}</button>`
     + `${link}${visit}${more}</div><div class="wt-stats"><span>${checkedInner(w, health)}</span>${second}<i class="wt-due" aria-hidden="true"></i></div></div>${err}${tag}`;
 }
@@ -797,6 +802,7 @@ function stateLabel(card) {
 const BY_LABEL = { mention: "Mentioned by", review: "Review requested by", assign: "Assigned by" };
 function whyText(card) {
   if (card.kind === "stale") return `Stale \u00b7 ${card.reason || "no activity"}`;
+  if (card.watcher === "slack") return `${KIND_LABEL[card.kind] || card.reason || ""}${card.from ? ` \u00b7 ${card.from}` : ""}`;
   if (card.from && BY_LABEL[card.kind]) return `${BY_LABEL[card.kind]} @${card.from}`;
   return KIND_LABEL[card.kind] || card.reason || "";
 }
@@ -1018,7 +1024,7 @@ function paint() {
 function render() {
   if (!host) { emitAttention(); return; }
   if (!canAnimate()) snapToEnd();
-  currentDesk = summary ? deskMap() : { github: [], stale: [] };
+  currentDesk = summary ? deskMap() : { github: [], stale: [], slack: [] };
   if (summary) reconcile();
   paint();
   emitAttention();
@@ -1339,9 +1345,11 @@ function demoSummary() {
     watchers: [
       { id: "github", name: "GitHub", icon: "\uD83D\uDC19", intervalMs: 180000, lastRunAt: now - 60000, lastOkAt: now - 60000, nextRunAt: now + 72000, lastError: null, health: "ok", checks: 148, found: 4 },
       { id: "stale", name: "Stale PRs", icon: "\u23F3", intervalMs: 3600000, lastRunAt: now - 22 * 60000, lastOkAt: now - 22 * 60000, nextRunAt: now + 38 * 60000, lastError: null, health: "ok", checks: 3, found: 1 },
+      { id: "slack", name: "Slack", icon: "\uD83D\uDCAC", intervalMs: 1200000, lastRunAt: now - 5 * 60000, lastOkAt: now - 5 * 60000, nextRunAt: now + 7 * 60000, lastError: null, health: "ok", checks: 31, found: 2 },
       { id: "janitor", name: "Janitor", icon: "\uD83E\uDDF9", intervalMs: 600000, lastRunAt: now - 16 * 60000, lastOkAt: now - 16 * 60000, nextRunAt: now - 6 * 60000, lastError: null, health: "late", checks: 20, found: 0 },
     ],
     cards: [
+      { id: "slack:C01:1700000000.1", watcher: "slack", kind: "dm", repo: "DM", number: null, title: "Mira Lee in DM (2 messages)", url: "https://example.slack.com/archives/D01/p1", from: "Mira Lee", reason: "sent you a DM", createdAt: now - 6 * 60000, updatedAt: now - 3 * 60000, state: "ready", autoWake: true, agent: agent("watch-slack1", { endedAt: now - 3 * 60000, status: "done", tokens: 900 }), summary: "Mira asks whether the hotfix is on test yet.", draft: "Yes, it went to test an hour ago." },
       { id: "gh:acme/client:1432:mention", watcher: "github", kind: "mention", repo: "acme/client", number: 1432, title: "Fix shade picker on Safari", url: "https://github.com/acme/client/pull/1432", from: "mira", reason: "mentioned you", createdAt: now - 4 * 60000, updatedAt: now - 2 * 60000, state: "reading", autoWake: true, agent: agent("watch-1a2b3c4d", { tokens: 1234 }) },
       { id: "gh:acme/parser:88:review", watcher: "github", kind: "review", repo: "acme/parser", number: 88, title: "Retry S3 uploads with backoff", url: "https://github.com/acme/parser/pull/88", from: "kenji", reason: "requested your review", createdAt: now - 22 * 60000, updatedAt: now - 18 * 60000, state: "ready", autoWake: true,
         summary: "Adds exponential backoff (3 tries, 0.5 s \u2192 4 s) around the upload call and a new metric for retries. Tests cover the retry path but not the give-up path, and the timeout constant is duplicated in two files. Small, safe change otherwise; CI is green.",

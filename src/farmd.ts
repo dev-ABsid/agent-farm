@@ -25,6 +25,7 @@ import { createRunner } from './runs/runner.ts';
 import { buildArgv } from './runs/argv.ts';
 import { runToAgent, runAgentKey } from './runs/city.ts';
 import { createLoops, loopTask, looksUnfinished } from './runs/loop.ts';
+import { createAgents } from './runs/agents.ts';
 import { resolveSeats } from './runs/seats.ts';
 import { createMeetingEngine } from './meeting/engine.ts';
 import { prompts } from './meeting/prompts.ts';
@@ -35,6 +36,7 @@ import { createApi } from './api.ts';
 import { createFarmBrowser } from './web/browser.ts';
 import { createWebService, pagesSection } from './web/service.ts';
 import { initFarmLog, flog } from './logging/farm-log.ts';
+import { createCaptchas, captchaMarker, type Captcha } from './captcha/captchas.ts';
 import { createHistory, type PhaseMark } from './logging/history.ts';
 import type { AccountRecord, AgentEvent, AgentRecord, FarmMessage } from './core/types.ts';
 import type { BuildArgv, MeetingConfig, RunRecord } from './core/contracts-s2.ts';
@@ -221,6 +223,7 @@ export async function main() {
         return undefined;
       }
     },
+    onSuspend: (run, sleptMs) => flog('info', 'run.suspend', `[run ${run.id}] the machine slept ${Math.round(sleptMs / 60_000)} min; stall clock restarted`, { runId: run.id, sleptMs }),
     onPhaseChange: (run, prev, next) => {
       const marks = phaseMarks.get(run.id) ?? []; marks.push([next, Date.now()]); phaseMarks.set(run.id, marks);
       if (phaseMarks.size > 2000) phaseMarks.delete(phaseMarks.keys().next().value as string);
@@ -234,6 +237,13 @@ export async function main() {
     recorded.add(run.id); if (recorded.size > 2000) recorded.delete(recorded.values().next().value as string);
     const marks = phaseMarks.get(run.id) ?? []; phaseMarks.delete(run.id);
     const unfinished = run.status === 'done' && looksUnfinished(run.finalText);
+    if (unfinished && !run.spec.loop && !run.id.startsWith('mtg-') && run.spec.room !== 'moonshot' && run.spec.room !== 'watchtower') {
+      unfinishedRuns.set(run.id, { runId: run.id, label: run.spec.label ?? run.id, brief: run.spec.brief ?? null, bossKey: run.spec.bossKey ?? null,
+        provider: run.spec.provider, model: run.spec.model, endedAt: run.endedAt ?? Date.now(), cwd: run.spec.cwd });
+      while (unfinishedRuns.size > 20) unfinishedRuns.delete(unfinishedRuns.keys().next().value as string);
+    }
+    const reported = captchaMarker(run.finalText);
+    if (reported) captchas.raise(run.spec.owner ?? `run:${run.id}`, { url: reported, source: 'agent', runId: run.id });
     try { history.recordRun(run, marks, unfinished); } catch (err) { flog('error', 'history.error', `[history] could not save run ${run.id}: ${(err as Error).message}`); }
     const secs = Math.round(((run.endedAt ?? Date.now()) - run.startedAt) / 1000);
     flog(run.status === 'done' || run.status === 'cancelled' ? 'info' : 'warn', 'run.end',
@@ -243,25 +253,99 @@ export async function main() {
         tokensIn: run.tokens.in, tokensOut: run.tokens.out, unfinished, loopId: run.spec.loop?.id ?? null });
   };
   const meteredRuns = new Set<string>();   // each run's tokens are metered exactly once
+  // finished runs that said they were not done: the board lists them under Waiting on you until dismissed
+  const unfinishedRuns = new Map<string, { runId: string; label: string; brief: string | null; bossKey: string | null; provider: string; model: string; endedAt: number; cwd: string }>();
+
+  // ───── captchas: hold the work that met one and ask the user to solve it ─────
+  let browserShownForCaptcha = false;
+  const notifyUser = (title: string, body: string) => {
+    const child = spawn('gdbus', ['call', '--session', '--dest', 'org.freedesktop.Notifications', '--object-path', '/org/freedesktop/Notifications',
+      '--method', 'org.freedesktop.Notifications.Notify', 'Agent Farm', '0', 'dialog-warning', title, body, '[]', '{"urgency": <byte 2>}', '0'], { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
+    child.unref();
+  };
+  const meetingCmd = (id: string, clientId: string, cmd: Parameters<typeof engine.command>[2]) => {
+    try { return engine.command(id, clientId, cmd); } catch (err) { flog('warn', 'captcha', `[captcha] meeting ${id}: ${(err as Error).message}`, { meetingId: id }); return undefined; }
+  };
+  const captchas = createCaptchas({
+    onHold: (c, owner, first) => {
+      flog('warn', 'captcha', `[captcha ${c.id}] ${c.site} · ${owner} on hold until the user solves it`, { captchaId: c.id, site: c.site, owner, source: c.source });
+      if (first) notifyUser('Agent Farm needs you: captcha', `${c.site} is showing a captcha. Open the farm board (Waiting on you) to solve it.`);
+      const [kind, id] = owner.split(':');
+      if (kind === 'mtg') meetingCmd(id, `captcha-${c.id}-hold`, { type: 'hold', reason: `captcha on ${c.site}: waiting for the user to solve it (farm captcha open ${c.id}, then farm captcha solved ${c.id})` });
+      publish(store.commitFeed({ kind: 'captcha', text: `captcha on ${c.site} · ${owner} is on hold until you solve it` }));
+    },
+    onRelease: (c: Captcha) => {
+      flog('info', 'captcha', `[captcha ${c.id}] ${c.state} · ${c.owners.join(', ')} carry on`, { captchaId: c.id, site: c.site, state: c.state, owners: c.owners });
+      publish(store.commitFeed({ kind: 'captcha', text: `captcha on ${c.site} ${c.state} · ${c.owners.length} on hold carry on` }));
+      for (const owner of c.owners) {
+        const [kind, id] = owner.split(':');
+        const m = kind === 'mtg' ? engine.get(id) : undefined;
+        if (!m || m.state !== 'on_hold' || !m.holdReason?.startsWith('captcha')) continue;
+        meetingCmd(id, `captcha-${c.id}-resume`, { type: 'resume' });
+        meetingCmd(id, `captcha-${c.id}-note`, { type: 'say', from: 'host', text: c.state === 'solved'
+          ? `The captcha on ${c.site} is solved: carry on where you stopped (the farm browser can reach it again).`
+          : `The captcha on ${c.site} was not solved in time: carry on without that site.` });
+      }
+    },
+  });
+  const captchaAction = async (id: string, action: 'open' | 'solved'): Promise<{ ok: boolean; error?: string }> => {
+    const c = captchas.get(id);
+    if (!c || c.state !== 'open') return { ok: false, error: 'this captcha is no longer open' };
+    try {
+      if (action === 'open') {
+        // the hidden browser cannot be shown in place: restart it visible (agent tabs reopen on their next call)
+        await farmBrowser.restart('show');
+        browserShownForCaptcha = true;
+        await farmBrowser.openForUser(c.url);
+        return { ok: true };
+      }
+      if (browserShownForCaptcha) { browserShownForCaptcha = false; await farmBrowser.restart('hide').catch((err) => flog('warn', 'captcha', `[captcha] could not hide the browser: ${(err as Error).message}`)); }
+      captchas.solve(id);
+      return { ok: true };
+    } catch (err) { return { ok: false, error: (err as Error).message }; }
+  };
+  // the hold owner of a farm-browser tab: a meeting or Moonshot session as a whole, else the run (or its loop)
+  const holdOwnerOfTab = (tabOwner: string): { owner: string; runId?: string } => {
+    const run = runner.list().find((r) => r.status === 'running' && r.spec.browser?.owner === tabOwner);
+    const [kind, id] = tabOwner.split(':');
+    if (kind === 'mtg' || kind === 'idea') return { owner: `${kind}:${id}`, ...(run ? { runId: run.id } : {}) };
+    return { owner: run?.spec.owner ?? tabOwner, ...(run ? { runId: run.id } : {}) };
+  };
   const quotaUsed = (accountId: string): number | null => {
     const q = store.snapshot().accounts.find((a) => a.id === accountId)?.quota;
     const pcts = [q?.session, q?.weekly, ...(Array.isArray(q?.scoped) ? q.scoped : [])].map((w) => w?.usedPercent).filter((n): n is number => typeof n === 'number');
     return pcts.length ? Math.max(...pcts) : null;
   };
   const loopLogged = new Map<string, string>();
+  const loopFlags = (l: { state: string; pauseRequested?: boolean; queued?: number }) => ({ paused: l.state === 'paused', pausing: !!l.pauseRequested && l.state !== 'paused', queued: l.queued ?? 0 });
   const loops = createLoops({
-    runner, quotaUsed, refreshQuota: () => usage(true),
+    runner, quotaUsed, refreshQuota: () => usage(true), metCaptcha: captchas.metBy, holdGate: captchas.gate,
     onChange: (loop, runId) => {
-      const key = `${loop.state}|${loop.turn}|${loop.stopReason ?? ''}`;   // quota ticks every 2 min would flood the log
+      const key = `${loop.state}|${loop.turn}|${loop.stopReason ?? ''}|${loop.pauseRequested ? 'p' : ''}|${loop.queued ?? 0}`;   // quota ticks every 2 min would flood the log
       if (loopLogged.get(loop.id) !== key) {
         loopLogged.set(loop.id, key);
         flog(loop.stopReason === 'error' ? 'warn' : 'info', loop.state === 'stopped' ? 'loop.stop' : 'loop', `[loop ${loop.id}] ${loopTask(loop)}`,
           { loopId: loop.id, state: loop.state, turn: loop.turn, maxTurns: loop.cond.maxTurns, stopReason: loop.stopReason ?? null, stopDetail: loop.stopDetail ?? null, quotaPct: loop.quotaPct ?? null, runIds: loop.runIds });
       }
       const prev = runId ? store.getAgent(runAgentKey(runId)) : undefined;
-      if (prev) publish(store.commitAgent({ ...prev, task: loopTask(loop), lastEventAt: Date.now(),
+      if (prev) publish(store.commitAgent({ ...prev, task: loopTask(loop), lastEventAt: Date.now(), ...loopFlags(loop),
         ...(loop.state === 'stopped' ? { lastTool: { name: 'loop', summary: `■ ${loop.stopReason}${loop.stopDetail ? ' · ' + loop.stopDetail : ''}` } } : {}) }));
     },
+  });
+  // message / pause / resume for working agents; a plain run's paused and queued state is shown on its agent
+  const runFlags = (runId: string) => {
+    const f = agents.flagsOf(runId);
+    return { ...f, ...(f.paused ? { ended: false, status: 'idle' as const } : {}) };
+  };
+  const agents = createAgents({
+    runner, loops,
+    onChange: (runId) => {
+      const prev = store.getAgent(runAgentKey(runId));
+      const inLoop = loops.forRun(runId);
+      if (prev && !(inLoop && inLoop.state !== 'stopped')) publish(store.commitAgent({ ...prev, ...runFlags(runId), ...(!agents.flagsOf(runId).paused && prev.paused ? { ended: true } : {}) }));
+    },
+    onError: (runId, message) => flog('warn', 'agent.message', `[run ${runId}] queued message could not be delivered: ${message.slice(0, 160)}`, { runId }),
   });
   runner.onUpdate((run, u) => {
     if ((u.kind === 'result' || u.kind === 'error') && run.status !== 'running') recordRun(run);
@@ -269,7 +353,8 @@ export async function main() {
     const now = Date.now();
     const next = runToAgent(store.getAgent(runAgentKey(run.id)), run, u, now);
     const loop = run.spec.loop ? loops.forRun(run.id) : undefined;
-    if (next && loop) next.task = loopTask(loop);
+    if (next && loop) { next.task = loopTask(loop); Object.assign(next, loopFlags(loop)); }
+    else if (next && !run.spec.loop) { const f = runFlags(run.id); if (f.paused || f.queued) Object.assign(next, f); }
     if (next && !run.spec.loop && u.kind === 'result' && looksUnfinished(run.finalText)) {
       next.lastTool = { name: 'loop', summary: 'stopped before finishing · re-run with --until to keep it going' };
       flog('info', 'run.unfinished', `[run ${run.id}] ended saying it is not complete; re-run with --until "<marker>" to keep it going in the same session`, { runId: run.id });
@@ -289,6 +374,8 @@ export async function main() {
   const farmBrowser = createFarmBrowser({
     launcher: join(ROOT, 'skills', 'agent-farm', 'scripts', 'farm-brave.sh'),
     stateFile: join(HOME, 'browser', 'tabs.json'),
+    onCaptcha: (tabOwner, url) => { const h = holdOwnerOfTab(tabOwner); captchas.raise(h.owner, { url, source: 'browser', ...(h.runId ? { runId: h.runId } : {}) }); },
+    captchaOpen: (site) => !!captchas.siteOpen(site),
     isActive: (owner) => {
       const [kind, id] = owner.split(':');
       if (kind === 'mtg') { const st = engine.get(id)?.state; return !!st && st !== 'finalized' && st !== 'ended'; }
@@ -354,8 +441,11 @@ export async function main() {
 
   const api = createApi({
     runner, engine, claudeDirs: () => claudeDirs, codexHomes, refreshUsage: (r) => usage(r), defaultCwd: process.cwd(),
-    isEnabled, setAccountEnabled, loops, history, ideasDir: join(HOME, 'ideas'),
+    isEnabled, setAccountEnabled, loops, agents, history, ideasDir: join(HOME, 'ideas'),
     web, webTabs: () => farmBrowser.list(),
+    captchas, captchaAction,
+    needs: () => ({ unfinished: [...unfinishedRuns.values()].filter((u) => Date.now() - u.endedAt < 24 * 3600_000).reverse() }),
+    dismissNeed: (runId) => unfinishedRuns.delete(runId),
     watchDir: join(HOME, 'watch'),
     gh: (args) => new Promise((res) => {
       execFile('gh', args, { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
@@ -464,6 +554,7 @@ export async function main() {
     setInterval(tail, TAIL_EVERY), setInterval(titles, 15_000), setInterval(decay, DECAY_EVERY),
     setInterval(() => usage(), USAGE_EVERY), setInterval(() => store.prune(Date.now()), PRUNE_EVERY),
     setInterval(() => { farmBrowser.janitor().catch(() => {}); }, 60_000),
+    setInterval(() => captchas.janitor(), 60_000),
   ];
   usage();
   flog('info', 'farmd.start', `farmd listening on http://localhost:${server.port}  (db: ${join(HOME, 'farm.db')})`, { port: server.port, pid: process.pid });

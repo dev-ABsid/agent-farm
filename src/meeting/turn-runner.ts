@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Runner, RunMode, RunSpec, Seat, TurnRunner } from '../core/contracts-s2.ts';
 import { BROWSER_NOTE } from '../web/service.ts';
+import { CAPTCHA_NOTE } from '../captcha/captchas.ts';
 import type { BrowserGrant } from '../web/service.ts';
 
 export function createTurnRunner(runner: Runner, opts: {
@@ -33,10 +34,13 @@ export function createTurnRunner(runner: Runner, opts: {
         if (o.role === 'tester' && opts.beforeTools) { try { await opts.beforeTools(o.cwd); } catch { /* run anyway */ } }
         if (cancelled) return { ok: false, text: '', error: 'cancelled' };
         const meetingId = (o as { meetingId?: string }).meetingId;
+        if (meetingId) spec.owner = `mtg:${meetingId}`;
         if (opts.browserFor && meetingId && o.role === 'participant') {
           const g = await opts.browserFor(meetingId, seat, o.mode).catch(() => undefined);
           if (g) { spec.browser = g; spec.prompt = `${BROWSER_NOTE}\n\n${spec.prompt}`; }
         }
+        // a captcha holds the whole meeting: agents with tools or the browser report it instead of working around it
+        if (o.role !== 'summarizer' && seat.provider !== 'muse' && seat.provider !== 'mirai' && (o.mode !== 'text' || spec.browser)) spec.prompt = `${spec.prompt}\n\n${CAPTCHA_NOTE}`;
         if (cancelled) return { ok: false, text: '', error: 'cancelled' };
         const off = runner.onUpdate((run, u) => { if (run.id === id) o.onUpdate(u); });
         try {

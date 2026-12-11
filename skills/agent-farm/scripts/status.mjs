@@ -19,10 +19,10 @@ const until = (iso) => {
 };
 const cut = (s, n = 60) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
 
-let state, runs = [], meetings = [];
+let state, runs = [], meetings = [], captchas = [], unfinished = [];
 try {
-  [state, { runs = [] } = {}, { meetings = [] } = {}] = await Promise.all([
-    get('/state'), get('/api/runs').catch(() => ({})), get('/api/meetings').catch(() => ({})),
+  [state, { runs = [] } = {}, { meetings = [] } = {}, { captchas = [], unfinished = [] } = {}] = await Promise.all([
+    get('/state'), get('/api/runs').catch(() => ({})), get('/api/meetings').catch(() => ({})), get('/api/needs').catch(() => ({})),
   ]);
 } catch (e) {
   console.log(`farmd is not answering on ${BASE} (${e.cause?.code || e.message}). Run ensure-farmd.sh.`);
@@ -36,9 +36,11 @@ const busy = (a) => ['working', 'thinking', 'waiting'].includes(a.status);
 
 console.log(`Agent Farm · ${BASE}/?live · ${agents.length} live agents · ${agents.filter(busy).length} busy · ${bosses.length} bosses`);
 
-if (waiting.length) {
+if (waiting.length || captchas.length || unfinished.length) {
   console.log('\nWAITING ON YOU');
+  for (const c of captchas) console.log(`  CAPTCHA ${c.id} on ${c.site} · holding ${c.owners.join(', ')} · ${ago(c.openedAt)} · solve: farm captcha open ${c.id}, then farm captcha solved ${c.id}`);
   for (const a of waiting) console.log(`  ${a.name} (${a.accountId}) · ${cut(a.lastTool?.summary || a.task, 70)}`);
+  for (const u of unfinished) console.log(`  ${u.runId} ${cut(u.label, 40)} stopped before finishing ${ago(u.endedAt)} ago · re-run with --until to keep it going`);
 }
 
 console.log('\nBOSSES');

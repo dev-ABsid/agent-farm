@@ -99,6 +99,47 @@ describe('until-done loop', () => {
     assert.equal(l.stopReason, 'done'); assert.equal(f.started[1].resumeSessionId, undefined); assert.match(f.started[1].prompt, /^do X/);
   });
 
+  it('ends a turn whose agent wrote the done file but kept running, and calls the loop done', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'farm-loop-'));
+    try {
+      const f = fakeRunner([{ hold: true, onRun: () => writeFileSync(join(dir, 'NOTES.md'), 'ALL DONE\n') }]);
+      const loops = createLoops(deps(f.runner, () => 10, { doneFilePollMs: 5, doneGraceMs: 20 }));
+      const l = await loops.wait(loops.start(spec({ cwd: dir }), { until: 'ALL DONE', doneFile: 'NOTES.md', maxTurns: 5 }).id);
+      assert.equal(l.stopReason, 'done'); assert.match(l.stopDetail ?? '', /done file/);
+      assert.deepEqual(f.cancelled, ['loop-abc-t1']); assert.equal(f.started.length, 1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('leaves a running turn alone while the done file is missing or lacks the marker', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'farm-loop-'));
+    try {
+      const f = fakeRunner([{ hold: true, onRun: () => writeFileSync(join(dir, 'NOTES.md'), 'half way\n') }]);
+      const loops = createLoops(deps(f.runner, () => 10, { doneFilePollMs: 5, doneGraceMs: 5 }));
+      const l = loops.start(spec({ cwd: dir }), { until: 'ALL DONE', doneFile: 'NOTES.md', maxTurns: 5 });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(f.cancelled, []);
+      loops.cancel(l.id);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('holds after a turn that met a captcha, then carries on without counting that turn', async () => {
+    let release!: () => void;
+    const gated: string[] = [];
+    const f = fakeRunner([{ text: 'stopped [[captcha: https://www.google.com/sorry]]' }, { text: 'ALL DONE' }]);
+    const loops = createLoops(deps(f.runner, () => 10, {
+      metCaptcha: (id: string) => id === 'loop-abc-t1',
+      holdGate: (owner: string) => { gated.push(owner); return new Promise<void>((r) => { release = r; }); },
+    }));
+    const l = loops.start(spec(), { until: 'ALL DONE', maxTurns: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(loops.get(l.id)?.state, 'held'); assert.deepEqual(gated, ['loop:loop-abc']);
+    assert.match(loopTask(loops.get(l.id)!), /on hold: captcha/);
+    release();
+    const done = await loops.wait(l.id);
+    assert.equal(done.stopReason, 'done'); assert.equal(f.started.length, 2);
+    assert.equal(f.started[0].owner, 'loop:loop-abc'); assert.match(f.started[1].prompt, /captcha stopped the last turn/);
+  });
+
   it('rejects a loop without a done condition', () => {
     assert.throws(() => createLoops(deps(fakeRunner([]).runner)).start(spec(), { maxTurns: 3 }));
   });
@@ -121,8 +162,9 @@ describe('resume argv', () => {
     assert.deepEqual(fresh.slice(0, 2), ['exec', '--json']); assert.ok(fresh.includes('--sandbox'));
   });
   it('claude keeps the session for loops and resumes by id', () => {
-    const plain = buildArgv(spec({ provider: 'claude' }), { home: '/h' }).args;
+    const plain = buildArgv(spec({ provider: 'claude', mode: 'text' }), { home: '/h' }).args;
     assert.ok(plain.includes('--no-session-persistence'));
+    assert.ok(!buildArgv(spec({ provider: 'claude', mode: 'tools' }), { home: '/h' }).args.includes('--no-session-persistence'));
     const keep = buildArgv(spec({ provider: 'claude', keepSession: true }), { home: '/h' }).args;
     assert.ok(!keep.includes('--no-session-persistence'));
     const res = buildArgv(spec({ provider: 'claude', resumeSessionId: 's-1' }), { home: '/h' }).args;

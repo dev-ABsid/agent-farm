@@ -1,6 +1,7 @@
 /* Agent Farm — the Watchtower courier. When the Watchtower has something new for you, a courier rides in along
- * Watchtower Lane, drops one small letter per message at the Boss Room door (3 at most, then "+N"), and rides home.
- * Letters stay until you open the Watchtower; hover one to see what it is, click it to open that card.
+ * Watchtower Lane, drops one small letter per message at the lane's mailbox by the WATCHTOWER LN sign (3 at most, then
+ * "+N"), and rides home. Letters stay until you open the Watchtower; hover one to see what it is and when it came, click
+ * it to open that card.
  *
  *   Courier.start({ graph, path, canAnimate, openCard })   graph() → road graph, path(fromNode, toNode) → points
  *   Courier.update(letters)                                 letters: Watchtower cards, newest first
@@ -8,7 +9,7 @@
 (function (root) {
 "use strict";
 const SPEED = 230, LANE = 4.5, MAX_LETTERS = 3, DROP_MS = 140, WAIT_MS = 700;
-const KIND = { mention: "Mentioned you", review: "Review request", assign: "Assigned to you", ci: "CI failed", stale: "Stale PR" };
+const KIND = { mention: "Mentioned you", review: "Review request", assign: "Assigned to you", ci: "CI failed", stale: "Stale PR", dm: "Sent you a DM", thread: "Replied in your thread" };
 const BY = { mention: "Mentioned by", review: "Review requested by", assign: "Assigned by" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -36,10 +37,18 @@ const ENVELOPE = `<svg viewBox="0 0 22 17" aria-hidden="true">
 
 function geo() { try { return opts.graph?.()?.geo || null; } catch { return null; } }
 function canAnimate() { try { return !!opts.canAnimate?.(); } catch { return false; } }
+// the mailbox: on Watchtower Lane's lower kerb, just left of the WATCHTOWER LN sign (the pile hangs left of this point)
+const SIGN_FROM_END = 146, ROAD_HALF = 12;
 function doorSpot() {
   const g = geo();
-  return g?.boss ? { x: g.boss.x + 26, y: g.boss.jy - 13 } : null;   // right of the Boss Room door, on the kerb
+  return g?.laneY != null && g.laneEnd ? { x: g.laneEnd - SIGN_FROM_END - 10, y: g.laneY + ROAD_HALF + 3, laneY: g.laneY } : null;
 }
+// a clock time today, else weekday and time (the tooltip is built once per letter, so no "5m ago" that would go stale)
+const when = t => {
+  if (!(t > 0)) return "";
+  const d = new Date(t), today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString("en-US", today ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" });
+};
 
 function build() {
   const city = document.getElementById("city-main");
@@ -58,15 +67,18 @@ function build() {
 }
 
 function letterHTML(c, i) {
-  const who = c.from && BY[c.kind] ? `${BY[c.kind]} @${c.from}` : (KIND[c.kind] || c.reason || "Watchtower");
-  const ref = c.number == null ? `${c.repo} · CI` : `${String(c.repo).split("/").pop()}#${c.number}`;
-  return `<button type="button" class="cr-letter" style="--i:${i}" data-card="${esc(c.id)}" data-tip-h="Watchtower" data-tip="${esc(who)}" data-tip-sub="${esc(ref)} · click to open" aria-label="${esc(who)}, ${esc(ref)}">${ENVELOPE}</button>`;
+  const slack = c.watcher === "slack";
+  const who = slack ? `${KIND[c.kind] || c.reason || "Slack"}${c.from ? ` · ${c.from}` : ""}`
+    : c.from && BY[c.kind] ? `${BY[c.kind]} @${c.from}` : (KIND[c.kind] || c.reason || "Watchtower");
+  const ref = slack ? `Slack · ${c.repo || ""}` : c.number == null ? `${c.repo} · CI` : `${String(c.repo).split("/").pop()}#${c.number}`;
+  const at = when(c.at || c.updatedAt || c.createdAt);   // when the message was sent; older cards fall back to when the watcher saw it
+  return `<button type="button" class="cr-letter" style="--i:${i}" data-card="${esc(c.id)}" data-tip-h="Watchtower" data-tip="${esc(who)}" data-tip-sub="${at ? esc(at) + " · " : ""}${esc(ref)} · click to open" aria-label="${esc(who)}, ${esc(ref)}${at ? ", " + esc(at) : ""}">${ENVELOPE}</button>`;
 }
 
 function placePile() {
   const p = doorSpot();
   if (!pile || !p) return;
-  pile.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px) translateY(-100%)`;
+  pile.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px) translateX(-100%)`;
 }
 
 function paintPile(popId) {
@@ -90,11 +102,11 @@ function paintPile(popId) {
 }
 
 /* ---------- the ride ---------- */
+// in along Watchtower Lane from the right edge to the mailbox, and back
 function routeFor(dir) {
-  const spot = doorSpot();
-  const pts = opts.path?.("lane:end", "junc:boss") || [];
-  if (!spot || pts.length < 2) return null;
-  const out = [...pts, { x: spot.x - 12, y: pts[pts.length - 1].y }];
+  const spot = doorSpot(), g = geo();
+  if (!spot || !g?.laneEnd) return null;
+  const out = [{ x: g.laneEnd, y: spot.laneY }, { x: spot.x - 20, y: spot.laneY }];
   return dir === "in" ? out : out.reverse();
 }
 function measure(pts) {

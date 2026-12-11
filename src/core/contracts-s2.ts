@@ -47,6 +47,8 @@ export interface RunSpec {
   keepSession?: boolean;             // claude: keep the session on disk so a later turn can resume it
   resumeSessionId?: string;          // continue this provider session instead of starting a new one
   loop?: { id: string; turn: number; maxTurns: number };   // set by the "until done" loop (passed through)
+  slackTools?: string[];             // claude text runs only: read-only claude.ai Slack connector tools this run may call (Watchtower)
+  owner?: string;                    // what a captcha puts on hold: "mtg:<id>", "idea:<id>", "loop:<id>"; default "run:<requestId>"
 }
 
 /** Normalized streaming update, provider-independent. */
@@ -118,6 +120,8 @@ export type CreateRunner = (opts: {
   fastExitCheckMs?: number;
   fastDeathWindowMs?: number;
   transcriptPollMs?: number;
+  suspendGapMs?: number;             // default 30 s; a longer gap between watchdog ticks means the machine slept
+  onSuspend?: (run: RunRecord, sleptMs: number) => void;
   resolveSeat?: (seat: string) => { provider: RunProvider; model: string; accountId: string } | undefined;
   isEnabled?: (accountId: string) => boolean;
   claudeDirs?: () => Map<string, string>;
@@ -189,6 +193,7 @@ export interface Digest {
   reason: 'checkpoint' | 'hold' | 'limit' | 'test' | 'final' | 'error' | 'signoff' | 'draft' | 'host';   // host = a participant asked the host for something with [[host: ...]]   // signoff = all votes in; draft = the boss must write/revise the document
   draft?: DraftRequest;              // present when reason === 'draft'
   state: MeetingState; round: number; counted: number; limit: number;
+  holdReason?: string;               // why the meeting is on hold (e.g. a captcha waiting for the user)
   summary: string;                   // rolling summary (≤ 800 tokens)
   recent: MeetingMessage[];          // last 6 persisted messages
   testsPending: string[];

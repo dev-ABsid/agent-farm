@@ -684,6 +684,7 @@ export const createMeetingEngine: CreateMeetingEngine = (deps) => {
         round: row.round,
         counted: row.counted,
         limit: row.limit,
+        ...(row.state === 'on_hold' && row.holdReason ? { holdReason: row.holdReason } : {}),
         summary: row.summary,
         recent: db.getRecentMessages(row.id, RECENT_LIMIT),
         testsPending: getTestsPending(row.id),

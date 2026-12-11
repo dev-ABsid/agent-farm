@@ -32,6 +32,7 @@
 <script src="watchtower.js"></script>
 <link rel="stylesheet" href="courier.css">
 <script src="courier.js"></script>
+<script src="needs.js"></script>
 <script src="use-score.js"></script>
 <!--
   AGENT FARM — city view (design mockup, demo data). Character art lives in characters.js.
@@ -567,6 +568,9 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .d-task,.d-log span,.files span{overflow-wrap:anywhere;min-width:0}
 .d-copy{white-space:normal;overflow-wrap:anywhere;text-align:left}
 .d-note{font-size:12px;color:var(--muted);line-height:1.45}
+.d-msg{width:100%;box-sizing:border-box;min-height:54px;resize:vertical;margin-bottom:7px;padding:8px 10px;border-radius:8px;border:1px solid var(--line-2);background:var(--s1);color:var(--text);font:12.5px/1.4 var(--font)}
+.d-msg:focus{outline:none;border-color:var(--muted)}
+.d-msg::placeholder{color:var(--dim)}
 .d-av{width:88px;flex:none;border-radius:18px;background:color-mix(in srgb,var(--acc) 14%,#141a3a);border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);padding:6px}
 .d-head h2{font-family:var(--fun);font-size:22px;font-weight:600} .d-head p{font-size:11.5px;color:var(--muted);font-family:var(--mono);margin-top:2px}
 .d-close{margin-left:auto;align-self:flex-start;width:30px;height:30px;border-radius:9px;border:1px solid var(--line-2);font-size:16px;color:var(--muted)}
@@ -2020,7 +2024,7 @@ function renderStats() {
     ["Bosses awake", `${state.bosses.filter(b => b.room !== "pods").length}/${state.bosses.length}`],
     ["Active agents", `${active}/${all.length}`],
   ].map(([k, v, c]) => `<div class="chip ${c || ""}"><span>${k}</span><b>${esc(v)}</b></div>`).join("");
-  $("#side-n").textContent = waiting || "";
+  $("#side-n").textContent = (waiting + (window.NeedsBoard?.count() || 0)) || "";
 }
 
 function renderSidebar() {
@@ -2033,10 +2037,13 @@ function renderSidebar() {
     return `<div class="team-row" data-open="${esc(b.id)}" style="--team:${safeTeam(b.team)}"><i>♛</i>${esc(b.name)}<span>${t.filter(isActive).length} busy · ${t.length} total</span></div>`; }).join("");
   $("#fleet-total").textContent = `${all.length} agents · ${ROOMS.length * SLOTS - occupied} free spots`;
   const waiting = state.agents.filter(a => effStatus(a) === "waiting");
-  $("#needs").innerHTML = waiting.length
-    ? `<div class="needs-h">⚠ WAITING ON YOU</div>` + waiting.map(a => `<div class="need"><p><b>${esc(a.name)}</b> · ${esc(roomLabel(a.room))} · ${esc(bossById(a.boss)?.name || "")}</p>
-        <code>$ ${esc(a.approval?.cmd || a.bubble)}</code>
-        <div class="btns">${LIVE ? `<span class="d-note">Answer in its terminal</span>` : `<button class="btn ok" data-approve="${esc(a.id)}">Approve</button><button class="btn no" data-deny="${esc(a.id)}">Deny</button>`}<button class="btn" data-open="${esc(a.id)}">Open</button></div></div>`).join("")
+  const holdOf = a => (LIVE && a.captcha && window.NeedsBoard?.holdFor(a.runId)) || null;
+  const shown = new Set(waiting.map(holdOf).filter(Boolean).map(c => c.id));
+  const more = LIVE && window.NeedsBoard ? NeedsBoard.html(shown) : "";
+  $("#needs").innerHTML = waiting.length || more
+    ? `<div class="needs-h">⚠ WAITING ON YOU</div>` + more + waiting.map(a => { const h = holdOf(a); return `<div class="need"><p><b>${esc(a.name)}</b> · ${esc(roomLabel(a.room))} · ${esc(bossById(a.boss)?.name || "")}</p>
+        <code${h ? ` title="${esc(h.url)}"` : ""}>${h ? `Captcha on ${esc(h.site)}` : `$ ${esc(a.approval?.cmd || a.bubble)}`}</code>
+        <div class="btns">${h ? NeedsBoard.buttons(h) : LIVE ? `<span class="d-note">Answer in its terminal</span>` : `<button class="btn ok" data-approve="${esc(a.id)}">Approve</button><button class="btn no" data-deny="${esc(a.id)}">Deny</button>`}<button class="btn" data-open="${esc(a.id)}">Open</button></div></div>`; }).join("")
     : `<div class="all-clear">✓ Nobody is waiting on you.</div>`;
 }
 
@@ -2543,8 +2550,8 @@ function renderDrawer() {
   const pct = isDone ? 100 : Math.max(0, Math.min(100, Number(a.progress) || 0));
   const tokText = a.tokens == null || (LIVE && !boss && a.tokens === 0) ? "—" : fmtK(a.tokens);
   const toolText = a.tools == null ? "—" : a.tools;
-  const pillCls = a.room === "pods" ? "pods" : a.room === "meeting" ? "meet" : st;
-  const pillTxt = a.room === "pods" ? "Resting in pod" : a.room === "meeting" ? "In a meeting" : STATUS_LABEL[st] || st;
+  const pillCls = a.room === "pods" && !a.paused ? "pods" : a.room === "meeting" ? "meet" : st;
+  const pillTxt = a.paused ? "⏸ Paused" : a.room === "pods" ? "Resting in pod" : a.room === "meeting" ? "In a meeting" : STATUS_LABEL[st] || st;
   const transcript = boss ? (a.transcriptPath || (a.id?.startsWith("claude:") && a.cwd && a.sessionId ? `~/.claude/projects/${a.cwd.replace(/\//g, "-")}/${a.sessionId}.jsonl` : "")) : "";
   const html = `
     <div class="d-head"><div class="d-av">${boss ? bSVG(a, st) : wSVG(a, a.room === "meeting" ? "thinking" : st)}</div>
@@ -2573,17 +2580,62 @@ function renderDrawer() {
     ${drawerControls(a, st)}`;
   if (html === drawerHtml) return;
   drawerHtml = html;
+  const box = d.querySelector("#d-msg"), kept = box && document.activeElement === box ? [box.value, box.selectionStart, box.selectionEnd] : null;
   d.innerHTML = html;
   d.scrollTop = scroll;
+  const nb = d.querySelector("#d-msg");
+  if (kept && nb) { nb.value = kept[0]; nb.focus(); nb.setSelectionRange(kept[1], kept[2]); }
 }
 
 // Live mode shows only controls farmd can honour: it may cancel runs it launched, never other sessions.
 function drawerControls(a, st) {
+  const hold = LIVE && a.captcha && window.NeedsBoard?.holdFor(a.runId);
+  if (hold) return `<div class="d-sec"><h3>ON HOLD: CAPTCHA</h3><p class="d-note">It stopped at a bot check on ${esc(hold.site)} and waits for you. Open the farm browser, solve it there, then press Solved: the agent carries on.</p><div class="btns">${NeedsBoard.buttons(hold)}</div></div>`;
   if (!LIVE) return `<div class="d-sec"><h3>CONTROLS</h3><div class="btns">
       <button class="btn" data-stub="Focus terminal">Focus terminal</button><button class="btn" data-stub="Send message">Message</button>
       <button class="btn" data-stub="Pause">Pause</button><button class="btn" data-stub="Move to another account">Move account</button><button class="btn no" data-stub="Kill">Kill</button></div></div>`;
+  const talk = a.runId && !a.runId.startsWith("mtg-") && !/muse/i.test(a.account || "");
+  if (talk && (a.paused || a.pausing || !a.ended)) return agentTalk(a, true) + (a.paused ? "" : `<div class="d-sec"><div class="btns"><button class="btn no" data-cancel-run="${esc(a.runId)}">Cancel run</button></div></div>`);
+  if (talk) return agentTalk(a, false);
   if (a.runId && !a.ended && st !== "done") return `<div class="d-sec"><h3>CONTROLS</h3><div class="btns"><button class="btn no" data-cancel-run="${esc(a.runId)}">Cancel run</button></div></div>`;
   return `<div class="d-sec"><h3>CONTROLS</h3><p class="d-note">Watch only — this agent runs in its own terminal. Answer or stop it there.</p></div>`;
+}
+
+// Message, pause and resume a working agent (farmd resumes the same provider session; nothing is lost like with Cancel)
+const msgDraft = {};
+function agentTalk(a, live) {
+  const q = a.queued ? `<p class="d-note">${a.queued} message${a.queued === 1 ? "" : "s"} queued${a.paused ? ": delivered when you resume" : ""}.</p>` : "";
+  const state = a.paused ? `<p class="d-note">⏸ Paused. Its session is kept; Resume carries on where it stopped.</p>` : a.pausing ? `<p class="d-note">Pausing after its current turn…</p>` : "";
+  const sendTip = live ? "Delivered at the start of its next turn (a plain run: as a follow-up when it ends)" : "It has finished: starts a follow-up run in the same session";
+  return `<div class="d-sec"><h3>MESSAGE</h3>${state}${q}
+    <textarea class="d-msg" id="d-msg" data-run="${esc(a.runId)}" rows="2" placeholder="${live ? "Message this agent…" : "Ask it for a follow-up…"}">${esc(msgDraft[a.runId] || "")}</textarea>
+    <div class="btns"><button class="btn" data-say="${esc(a.runId)}" title="${esc(sendTip)}">Send</button>
+      ${live && !a.paused ? `<button class="btn" data-say="${esc(a.runId)}" data-now="1" title="End its current turn now and continue in the same session with your message">Send now</button>` : ""}
+      ${live ? (a.paused || a.pausing ? `<button class="btn ok" data-agent-act="resume" data-run="${esc(a.runId)}" title="Carry on in the same session (anything typed above goes with it)">Resume</button>`
+        : `<button class="btn" data-agent-act="pause" data-run="${esc(a.runId)}" title="Hold it after the current turn; the session is kept">Pause</button><button class="btn" data-agent-act="pause" data-now="1" data-run="${esc(a.runId)}" title="Interrupt the current turn, keep the session, hold">Pause now</button>`) : ""}</div></div>`;
+}
+document.addEventListener("input", e => { if (e.target.id === "d-msg") msgDraft[e.target.dataset.run] = e.target.value; });
+async function agentPost(runId, act, body) {
+  try {
+    const r = await fetch(`/api/agents/${encodeURIComponent(runId)}/${act}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    return r.ok ? d : { error: d.error || `error ${r.status}` };
+  } catch { return { error: "Could not reach farmd" }; }
+}
+async function sayToAgent(runId, now) {
+  const ta = $("#d-msg"), text = (ta?.value || "").trim();
+  if (!text) return toast("Type a message first");
+  const d = await agentPost(runId, "message", { text, ...(now ? { now: true } : {}) });
+  if (d.error) return toast(d.error);
+  msgDraft[runId] = ""; if (ta) ta.value = "";
+  toast(d.mode === "follow-up" ? "Follow-up run started in the same session" : d.mode === "interrupted" ? "Turn ended: carrying on with your message" : `Message queued (${d.queued})`);
+}
+async function agentAct(runId, act, now) {
+  const ta = $("#d-msg"), text = (ta?.value || "").trim();
+  const d = await agentPost(runId, act, act === "resume" ? (text ? { text } : {}) : (now ? { now: true } : {}));
+  if (d.error) return toast(d.error);
+  if (act === "resume" && text) { msgDraft[runId] = ""; if (ta) ta.value = ""; }
+  toast(act === "resume" ? "Resumed in the same session" : now ? "Paused: its session is kept" : "It pauses after its current turn");
 }
 
 async function cancelRun(runId) {
@@ -2596,11 +2648,13 @@ async function cancelRun(runId) {
 
 function resetArt() { for (const e of Object.values(slotEls)) e.key = null; for (const e of mseatEls) e.key = null; for (const e of seatEls.values()) e.key = null; podKey = ""; drawerHtml = ""; }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-dismiss],[data-approve],[data-deny],[data-open],[data-stub],[data-sp],[data-bk],[data-copy],[data-cancel-run],#d-close");
+  const t = e.target.closest("[data-dismiss],[data-approve],[data-deny],[data-open],[data-stub],[data-sp],[data-bk],[data-copy],[data-cancel-run],[data-say],[data-agent-act],#d-close");
   if (!t) return;
   if (t.id === "d-close") return closeDrawer();
   if (t.dataset.dismiss) return sendBossHome(t.dataset.dismiss, t.closest(".pod"));
   if (t.dataset.cancelRun) return cancelRun(t.dataset.cancelRun);
+  if (t.dataset.say) return sayToAgent(t.dataset.say, !!t.dataset.now);
+  if (t.dataset.agentAct) return agentAct(t.dataset.run, t.dataset.agentAct, !!t.dataset.now);
   if (t.dataset.copy) { navigator.clipboard?.writeText(t.dataset.copy).catch(() => {}); toast("Copied session ID"); return; }
   if (t.dataset.sp) { charMode = t.dataset.sp; store.set("af-char2", charMode); buildPicker(); resetArt(); renderAll(); toast(charMode === "mix" ? "Mix: every worker gets its own character" : `All workers are now ${SPECIES[charMode].name}s`); return; }
   if (t.dataset.bk) { bossMode = t.dataset.bk; store.set("af-boss2", bossMode); buildPicker(); resetArt(); renderAll(); toast(bossMode === "auto" ? "Each boss gets its own look" : `All bosses are now ${BOSSES[bossMode].name}`); return; }
@@ -2910,6 +2964,11 @@ const AgentFarm = {
     };
     let cursor = await load();
     setMode("LIVE", true);
+    // captchas come and go between agent events: re-apply held (or just released) workers so they stay on the floor or leave it
+    window.NeedsBoard?.start({ onChange: () => {
+      for (const [key, rec] of lastFarmRec) if (NeedsBoard.holdFor(rec.runId) || state.agents.find(a => a.id === key)?.captcha) applyFarmAgent(rec);
+      renderRooms(); renderSidebar(); renderStats(); renderDrawer();
+    } });
     const es = new EventSource(`/events?after=${cursor}`);
     // While a resync reloads the snapshot, events queue; afterwards only those newer than the snapshot cursor apply.
     let loading = false;
@@ -3000,8 +3059,13 @@ function tokenFlow(cur, rec) {
   }
   return { tpm, tokAt: Math.max(at, cur?.tokAt || 0) };
 }
+const lastFarmRec = new Map();
 function applyFarmAgent(rec) {
   if (rec.room === "watchtower") { window.Watchtower?.agentUpdate(rec); return; }
+  if (!rec.isBoss) lastFarmRec.set(rec.key, rec);
+  // a run held by a captcha ended its turn, but its loop waits on the user: keep it on the floor as "needs you"
+  const hold = !rec.isBoss && LIVE ? window.NeedsBoard?.holdFor(rec.runId) : null;
+  if (hold) rec = { ...rec, ended: false, status: "waiting", lastTool: { summary: `On hold: captcha on ${hold.site}` } };
   const status = rec.ended ? "idle" : rec.status;
   const files = rec.files || [];
   if (rec.isBoss) {
@@ -3030,7 +3094,8 @@ function applyFarmAgent(rec) {
   const startedAt = cur?.startedAt || rec.startedAt || rec.statusSince || now();
   const a = { id: rec.key, name: rec.name, boss: rec.bossKey, account: rec.accountId, model: rec.model || "", status,
     ended: !!rec.ended, task, progress, tokens, tools, startedAt,
-    bubble: rec.lastTool?.summary || "", files, ...(rec.runId ? { runId: rec.runId } : {}) };
+    bubble: rec.paused ? "⏸ Paused: waiting for you to resume" : rec.lastTool?.summary || "", files, ...(rec.runId ? { runId: rec.runId } : {}), captcha: hold ? hold.id : undefined,
+    paused: !!rec.paused, pausing: !!rec.pausing, queued: rec.queued || 0 };
   Object.assign(a, tokenFlow(cur, rec));
   if (!cur) {
     if (room === "pods") a.idleSince = rec.statusSince || now();

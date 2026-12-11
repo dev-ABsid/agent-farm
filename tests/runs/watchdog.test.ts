@@ -284,7 +284,61 @@ describe('run watchdog', () => {
     };
     assert.equal(await run('web-1', 'tools', 'WebSearch', 'query'), false);
     assert.equal(await run('research-1', 'research', 'Read', 'file_path'), false);
-    assert.equal(await run('tools-1', 'tools', 'Read', 'file_path'), true);
+    // 30 different files read before the first edit is exploring, not spinning
+    assert.equal(await run('tools-1', 'tools', 'Read', 'file_path'), false);
+  });
+
+  it('flags 25+ non-edit tools over the same few targets as spinning, and drops the warning once the run is done', async () => {
+    const dir = makeTempDir();
+    const lines = [JSON.stringify({ type: 'system', subtype: 'init', session_id: 'few' }),
+      ...Array.from({ length: 30 }, (_, i) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `f${i % 3}.ts` } }] } })),
+      JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })];
+    const script = writeScript(dir, 'few.mjs', `for (const l of ${JSON.stringify(lines)}) console.log(l);`);
+    const runner = createRunner({ home: '/home/tester', buildArgv: () => ({ cmd: process.execPath, args: [script], env: {} }) });
+    let diag: string | undefined;
+    runner.onUpdate((r) => { if (r.flags?.spinning && r.status === 'running') diag = r.diagnosis; });
+    try {
+      runner.start(makeSpec({ requestId: 'few-1' }));
+      const done = await runner.wait('few-1');
+      assert.equal(done.status, 'done');
+      assert.match(diag ?? '', /^spinning:/);
+      assert.equal(done.flags?.spinning, true);
+      assert.equal(done.diagnosis, undefined);
+    } finally {
+      await runner.shutdown();
+    }
+  });
+
+  it('a machine sleep is not "no progress": the stall clock restarts after a wall-clock jump', async () => {
+    const dir = makeTempDir();
+    const script = writeScript(dir, 'sleepy.mjs', `
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' }));
+      setTimeout(() => { console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })); process.exit(0); }, 400);
+      setInterval(() => {}, 1000);
+    `);
+    let fakeNow = 60_000_000;
+    const iv = setInterval(() => { fakeNow += 5; }, 10);
+    const slept: number[] = [];
+    const phases: RunPhase[] = [];
+    const runner = createRunner({
+      home: '/home/tester', now: () => fakeNow, stallMs: 400, toolStallMs: 800, suspendGapMs: 1_000,
+      onSuspend: (_r, ms) => slept.push(ms),
+      onPhaseChange: (_r, _p, next) => phases.push(next),
+      buildArgv: () => ({ cmd: process.execPath, args: [script], env: {} }),
+    });
+    try {
+      runner.start(makeSpec({ requestId: 'sleepy-1' }));
+      await waitFor(() => runner.get('sleepy-1')?.firstEventAt !== undefined, 'first event');
+      fakeNow += 3_600_000;   // an hour of suspend in one tick
+      const done = await runner.wait('sleepy-1');
+      assert.equal(done.status, 'done');
+      assert.equal(slept.length, 1);
+      assert.ok(slept[0] >= 3_600_000);
+      assert.equal(phases.includes('stalled'), false, phases.join(','));
+    } finally {
+      clearInterval(iv);
+      await runner.shutdown();
+    }
   });
 
   it('detects spinning on repeated tool calls and 25+ non-edit tools without killing', async () => {

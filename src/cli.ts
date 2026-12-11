@@ -19,6 +19,11 @@
 //
 //   farm idea start <session.json> [--wait]      Moonshot: scout → collide → champion → shortlist (prints the id)
 //   farm idea list · farm idea show <id> [--doc] · farm idea wait <id> · farm idea cancel <id>
+//
+//   farm say <run- or loop id> "text" [--now]    message a working agent (next turn, or --now: end the turn first); a finished run gets a follow-up in its session
+//   farm pause <id> [--now] · farm resume <id> ["text"]   hold an agent and carry on later in the same session (cancel would lose it)
+//   farm wait <run-, loop- or idea- id>          wait for it; returns early (exit 3) when a captcha puts it on hold
+//   farm captcha [list] · farm captcha open <id> · farm captcha solved <id>   captchas holding work until the user solves them
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { request } from 'node:http';
@@ -62,11 +67,18 @@ async function api(method: string, path: string, body?: unknown) {
   }
 }
 
+const HOLD_EXIT = 3;   // waiting stopped because a captcha holds the work: the boss tells the user
+function printCaptcha(c: any, what: string) {
+  console.log(`\nCAPTCHA HOLD · ${what} is on hold: ${c.site} showed a captcha or bot check (${c.url}).`);
+  console.log('Tell the user: solve it in the farm browser (board → Waiting on you → Open to solve, or `farm captcha open ' + c.id + '`), then click Solved (or `farm captcha solved ' + c.id + '`).');
+  console.log('The held work carries on by itself once it is solved' + (what.startsWith('run ') ? '; a plain run does not: run it again afterwards.' : '.'));
+}
 const short = (t: string, n = 400) => (t.length > n ? t.slice(0, n) + '…' : t).replace(/\s+\n/g, '\n');
 function printDigest(id: string, d: any, meeting: any) {
   if (!d) { console.log(`no new digest yet · meeting ${id} is ${meeting?.state} (${meeting?.counted}/${meeting?.limit}, round ${meeting?.round})`); return; }
   console.log(`DIGEST #${d.seq} · ${d.reason.toUpperCase()} · state=${d.state} · round ${d.round} · ${d.counted}/${d.limit} messages${d.testsPending?.length ? ` · tests pending: ${d.testsPending.join('; ')}` : ''}`);
   if (d.devilsAdvocate) console.log(`Devil's advocate: ${d.devilsAdvocate}`);
+  if (d.holdReason) console.log(`ON HOLD: ${d.holdReason}${/^captcha/.test(d.holdReason) ? '\nTell the user to solve it; the meeting resumes by itself once it is marked solved.' : ''}`);
   if (d.reason === 'draft' && d.draft) {
     const r = d.draft;
     console.log(`\n=== DRAFT NEEDED · ${r.outcome} v${r.version} · due ${new Date(r.deadline).toLocaleTimeString()} (then the fallback drafter writes it) ===`);
@@ -83,6 +95,30 @@ function printDigest(id: string, d: any, meeting: any) {
   console.log(`\n— last ${d.recent.length} messages —`);
   for (const m of d.recent) console.log(`[#${m.seq} ${m.from}${m.to ? ' → ' + m.to : ''}${m.kind !== 'message' ? ' · ' + m.kind : ''}] ${short(m.text)}`);
   console.log(`\nnext: farm meeting watch ${id} --after ${d.seq}`);
+}
+
+/** Waits for a run, loop or Moonshot session; stops early (exit 3) when a captcha puts a loop or session on hold. */
+async function waitFor(id: string): Promise<void> {
+  if (id.startsWith('loop-')) {
+    for (;;) {
+      const { loop: l, captcha } = await api('GET', `/loops/${id}`);
+      if (l.state === 'stopped') { console.log(`→ stopped: ${l.stopReason}${l.stopDetail ? ' · ' + l.stopDetail : ''} after ${l.turn} turn(s) · runs ${l.runIds.join(', ')}`); return; }
+      if (captcha) { printCaptcha(captcha, `loop ${id}`); console.log(`Wait again afterwards: farm wait ${id}`); process.exit(HOLD_EXIT); }
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
+  }
+  if (id.startsWith('idea-')) {
+    for (;;) {
+      const { idea } = await api('GET', `/ideas/${id}`);
+      if (idea.state !== 'running') { console.log(`${id}  ${idea.state} · ${idea.ideas} ideas · ${idea.wildCards} wild cards${idea.outcomePath ? '\ndocument: ' + idea.outcomePath : ''}${idea.error ? '\nerror: ' + idea.error : ''}`); return; }
+      if (idea.captcha) { printCaptcha(idea.captcha, `Moonshot ${id}`); console.log(`Wait again afterwards: farm wait ${id}`); process.exit(HOLD_EXIT); }
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+  }
+  const { run: done, captcha } = await api('GET', `/runs/${id}?wait=1`);
+  console.log(`→ ${done.status}${done.error ? ' · ' + done.error : ''}\n${done.finalText ?? ''}`);
+  if (captcha) { printCaptcha(captcha, `run ${id}`); process.exit(HOLD_EXIT); }
+  if (done.status === 'done' && looksUnfinished(done.finalText)) console.log('\nThis run stopped before finishing. Re-run with --until "<done marker>" [--done-file F] to keep it going in the same session.');
 }
 
 async function run() {
@@ -120,19 +156,12 @@ async function run() {
     if (res.loop) {
       const l = res.loop;
       console.log(`loop ${l.id} · ${l.provider} · up to ${l.cond.maxTurns} turns${l.cond.stopAtQuota ? ` · stops at ${l.cond.stopAtQuota}% quota` : ''} · same session each turn${l.resumes ? '' : ' (not resumable: fresh session per turn)'}`);
-      if (f.wait) {
-        const { loop: done } = await api('GET', `/loops/${l.id}?wait=1`);
-        console.log(`→ stopped: ${done.stopReason}${done.stopDetail ? ' · ' + done.stopDetail : ''} after ${done.turn} turn(s) · runs ${done.runIds.join(', ')}`);
-      }
+      if (f.wait) await waitFor(l.id);
       return;
     }
     const { run } = res;
     console.log(`run ${run.id} · ${run.spec.provider}/${run.spec.model} · ${run.status}`);
-    if (f.wait) {
-      const { run: done } = await api('GET', `/runs/${run.id}?wait=1`);
-      console.log(`→ ${done.status}${done.error ? ' · ' + done.error : ''}\n${done.finalText ?? ''}`);
-      if (done.status === 'done' && looksUnfinished(done.finalText)) console.log('\nThis run stopped before finishing. Re-run with --until "<done marker>" [--done-file F] to keep it going in the same session.');
-    }
+    if (f.wait) await waitFor(run.id);
     return;
   }
   if (cmd === 'runs') {
@@ -151,6 +180,20 @@ async function run() {
       const diag = r.diagnosis ? short(r.diagnosis.replace(/\s+/g, ' '), 60) : '';
       console.log(`${r.id}  ${st.padEnd(16)} ${age.padEnd(6)} ${prog.padEnd(24)} ${att.padEnd(4)} ${r.spec.provider}/${r.spec.model}  ${r.spec.label ?? ''}${diag ? '  ' + diag : ''}`);
     }
+    return;
+  }
+  if (cmd === 'say' || cmd === 'pause' || cmd === 'resume') {
+    const now = argv.includes('--now');
+    const [id, ...words] = argv.slice(1).filter((a) => a !== '--now');
+    const text = words.join(' ').trim();
+    if (!id || (cmd === 'say' && !text)) { console.error('usage: farm say <run-or-loop id> "text" [--now] · farm pause <id> [--now] · farm resume <id> ["optional message"]'); process.exit(1); }
+    const r = await api('POST', `/agents/${encodeURIComponent(id)}/${cmd === 'say' ? 'message' : cmd}`, { ...(text ? { text } : {}), ...(now ? { now: true } : {}) });
+    if (cmd === 'say') {
+      if (r.mode === 'follow-up') console.log(`✓ ${id} had finished: a follow-up run ${r.followUp} resumes its session with your message · farm wait ${r.followUp}`);
+      else if (r.mode === 'interrupted') console.log(r.followUp ? `✓ stopping ${id} now; follow-up run ${r.followUp} resumes the same session with your message · farm wait ${r.followUp}` : `✓ ended the current turn of ${r.id}; the next turn starts at once with your message (same session)`);
+      else console.log(`✓ queued (${r.queued}) for ${r.id}: delivered ${r.id.startsWith('loop-') ? 'at the start of its next turn' : 'as a follow-up run when it ends'}`);
+    } else if (cmd === 'pause') console.log(r.interrupted ? `✓ ${r.id} interrupted and paused; its session is kept · farm resume ${r.id}` : `✓ ${r.id} pauses after its current turn; its session is kept · farm resume ${r.id}`);
+    else console.log(r.followUp ? `✓ resumed ${id}: follow-up run ${r.followUp} continues the same session · farm wait ${r.followUp}` : `✓ resumed ${r.id}: its next turn starts in the same session`);
     return;
   }
   if (cmd === 'cancel') { console.log(await api('POST', sub?.startsWith('loop-') ? `/loops/${sub}/cancel` : `/runs/${sub}/cancel`, {})); return; }
@@ -192,6 +235,25 @@ async function run() {
     for (const n of notes) console.log(`#${n.id}  ${new Date(n.ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}  ${n.text}`);
     return;
   }
+  if (cmd === 'wait') {
+    if (!sub) { console.error('usage: farm wait <run-, loop- or idea- id>'); process.exit(1); }
+    return waitFor(sub);
+  }
+  if (cmd === 'captcha') {
+    const id = argv[2];
+    if (!sub || sub === 'list') {
+      const { captchas } = await api('GET', '/captchas');
+      if (!captchas.length) console.log('no captcha is waiting on you');
+      for (const c of captchas) console.log(`${c.id}  ${c.site}  since ${new Date(c.openedAt).toLocaleTimeString()}  holding ${c.owners.join(', ')}  ${c.url}`);
+      return;
+    }
+    if ((sub === 'open' || sub === 'solved') && id) {
+      await api('POST', `/captchas/${encodeURIComponent(id)}/${sub}`, {});
+      console.log(sub === 'open' ? `opened ${id} in a visible farm browser: solve it there, then run: farm captcha solved ${id}` : `✓ ${id} solved · the work it held carries on`);
+      return;
+    }
+    console.error('usage: farm captcha [list] | open <id> | solved <id>'); process.exit(1);
+  }
   if (cmd === 'loops') {
     const { loops } = await api('GET', '/loops');
     for (const l of loops) console.log(`${l.id}  ${l.state.padEnd(8)} turn ${l.turn}/${l.cond.maxTurns}  ${l.stopReason ?? ''}${l.stopDetail ? ' (' + l.stopDetail + ')' : ''}  ${l.label}`);
@@ -202,13 +264,6 @@ async function run() {
     const { pos, f } = flags(argv.slice(2));
     const id = pos[0];
     const line = (i: any) => `${i.id}  ${i.state.padEnd(11)} ${String(i.phase).padEnd(10)} ${String(i.ideas).padStart(3)} ideas · ${i.wildCards} wild cards  ${i.title}`;
-    const waitDone = async (ideaId: string) => {
-      for (;;) {
-        const { idea } = await api('GET', `/ideas/${ideaId}`);
-        if (idea.state !== 'running') return idea;
-        await new Promise((r) => setTimeout(r, 10_000));
-      }
-    };
     const report = (i: any) => {
       console.log(line(i));
       if (i.error) console.log(`error: ${i.error}`);
@@ -224,11 +279,11 @@ async function run() {
         const { idea } = await api('POST', '/ideas', cfg);
         console.log(`Moonshot ${idea.id} started · ${idea.seats.map((x: any) => x.id).join(', ')} · ${idea.web ? 'web on' : 'no web'} · ${idea.collideRounds} collide round(s)`);
         if (!f.wait) { console.log(`check: farm idea show ${idea.id}`); return; }
-        return report(await waitDone(idea.id));
+        return waitFor(idea.id);
       }
       case 'list': { const { ideas } = await api('GET', '/ideas'); for (const i of ideas) console.log(line(i)); if (!ideas.length) console.log('no Moonshot sessions yet'); return; }
       case 'show': { const { idea } = await api('GET', `/ideas/${id}`); if (f.doc && idea.outcome) console.log(idea.outcome); else report(idea); return; }
-      case 'wait': return report(await waitDone(id));
+      case 'wait': return waitFor(id);
       case 'cancel': { const r = await api('POST', `/ideas/${id}/cancel`, {}); console.log(r.cancelled ? `cancelled ${id}` : `${id} is not running`); return; }
     }
   }
@@ -290,6 +345,6 @@ async function run() {
     }
   }
   if (cmd === 'meeting') console.log('farm meeting fact <id> "text" [--cmd "command"] [--files a,b]');
-  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list | idea start|list|show|wait|cancel | browser show|hide|status');
+  console.log('usage: farm start | hooks … | run … | runs | history | loops | cancel <run-or-loop id> | say <id> "text" [--now] | pause <id> [--now] | resume <id> ["text"] | note "…" | notes | meeting start|watch|fact|say|hold|resume|continue|wrap|propose|end|show|list | idea start|list|show|wait|cancel | wait <id> | captcha [list]|open|solved | browser show|hide|status');
 }
 run();

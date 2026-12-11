@@ -10,6 +10,7 @@ import { checkUrl } from './guard.ts';
 
 export type Engine = 'google' | 'bing' | 'duckduckgo';
 const ENGINE_NAME: Record<Engine, string> = { google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo' };
+const ENGINE_SITE: Record<Engine, string> = { google: 'google.com', bing: 'bing.com', duckduckgo: 'duckduckgo.com' };
 const SEARCH_URL: Record<Engine, (q: string) => string> = {
   google: (q) => `https://www.google.com/search?hl=en&num=10&q=${encodeURIComponent(q)}`,
   bing: (q) => `https://www.bing.com/search?setlang=en&q=${encodeURIComponent(q)}`,
@@ -25,6 +26,24 @@ export interface BrowserOpts {
   maxTabs?: number;              // default 8
   idleMs?: number;               // close a tab unused this long even if its owner is still active, default 30 min
   isActive?: (owner: string) => boolean;   // false = the owner's meeting/session/run is over: close its tab
+  // a captcha or bot check: the farm holds the owner's work and asks the user to solve it (without this, engines that
+  // show a captcha sit out 10 minutes and search falls back to the others)
+  onCaptcha?: (owner: string, url: string) => void;
+  captchaOpen?: (site: string) => boolean;   // a captcha on this site is still waiting for the user
+}
+
+export class CaptchaHold extends Error {
+  url: string; site: string;
+  constructor(url: string, site: string) { super(`${site} is showing a captcha`); this.url = url; this.site = site; }
+}
+
+/** A captcha, bot check or "verify you are human" wall instead of the page. */
+export function isBotCheck(title: string, text: string): boolean {
+  if (/^(Just a moment|Attention Required|Verify you are human|Are you a robot|Human verification|Security check)/i.test(title.trim())) return true;
+  if (text.length >= 6000) return false;   // a real page that merely mentions captchas
+  const head = text.slice(0, 3000);
+  return /verify (that )?you are (a )?human|are you a robot|not a robot|unusual traffic from your|complete the security check|press (and|&) hold|blocked by network security|enable javascript and cookies to continue/i.test(head)
+    || (text.length < 1500 && /captcha/i.test(head));
 }
 
 const PAGE_CHARS = 8_000;
@@ -219,6 +238,10 @@ export function createFarmBrowser(o: BrowserOpts) {
       const order = [first, ...(['google', 'bing', 'duckduckgo'] as Engine[]).filter((e) => e !== first)];
       const notes: string[] = [];
       for (const eng of order) {
+        if (o.onCaptcha && o.captchaOpen?.(ENGINE_SITE[eng])) {
+          o.onCaptcha(owner, `https://www.${ENGINE_SITE[eng]}/`);
+          throw new CaptchaHold(`https://www.${ENGINE_SITE[eng]}/`, ENGINE_SITE[eng]);
+        }
         if (pausedUntil[eng] > Date.now()) { notes.push(`${ENGINE_NAME[eng]} is showing a captcha (skipped for now)`); continue; }
         const wait = lastSearch[eng] + ENGINE_GAP - Date.now();
         lastSearch[eng] = Date.now() + Math.max(0, wait);
@@ -228,6 +251,13 @@ export function createFarmBrowser(o: BrowserOpts) {
         if (!r.blocked && r.results.length) {
           flog('info', 'web', `[web] ${owner} searched ${eng}`, { owner, engine: eng, results: r.results.length, ms: Date.now() - t0 });
           return { engine: eng, results: r.results, ...(notes.length ? { note: notes.join('; ') } : {}) };
+        }
+        if (r.blocked && o.onCaptcha) {
+          const at = await evaluate<string>(t, 'location.href').catch(() => SEARCH_URL[eng](q));
+          flog('warn', 'web', `[web] ${eng} showed a captcha to ${owner}; holding for the user`, { owner, engine: eng });
+          await navigate(t, 'about:blank').catch(() => {});
+          o.onCaptcha(owner, at);
+          throw new CaptchaHold(at, ENGINE_SITE[eng]);
         }
         if (r.blocked) { pausedUntil[eng] = Date.now() + CAPTCHA_PAUSE; flog('warn', 'web', `[web] ${eng} showed a captcha; skipping it for 10 min`, { engine: eng }); }
         notes.push(`${ENGINE_NAME[eng]} ${r.blocked ? 'showed a captcha' : 'found nothing'}`);
@@ -273,6 +303,12 @@ export function createFarmBrowser(o: BrowserOpts) {
         }
         const landed = checkUrl(p.url);
         if (!landed.ok) { await navigate(t, 'about:blank'); throw new Error(`the page redirected somewhere blocked (${landed.reason})`); }
+        if (o.onCaptcha && isBotCheck(p.title, p.text)) {
+          flog('warn', 'web', `[web] ${host(p.url)} showed a bot check to ${owner}; holding for the user`, { owner, host: host(p.url) });
+          await navigate(t, 'about:blank').catch(() => {});
+          o.onCaptcha(owner, p.url);
+          throw new CaptchaHold(p.url, host(p.url).replace(/^www\./, ''));
+        }
         t.text = p.text; t.title = p.title; t.url = target;
         flog('info', 'web', `[web] ${owner} opened ${host(p.url)}`, { owner, host: host(p.url), chars: p.text.length, ms: Date.now() - t0 });
         const start = Math.max(0, Math.min(offset, p.text.length));
@@ -307,8 +343,25 @@ export function createFarmBrowser(o: BrowserOpts) {
     }
   }
 
+  /** Restarts the browser visible (for the user to solve a captcha or log in) or hidden again; agent tabs reopen on their next call. */
+  function restart(mode: 'show' | 'hide'): Promise<void> {
+    return new Promise((res, rej) => {
+      const child = spawn(o.launcher, [mode], { stdio: 'ignore' });
+      const timer = setTimeout(() => { child.kill(); rej(new Error(`farm browser ${mode} timed out`)); }, 60_000);
+      child.on('error', (e) => { clearTimeout(timer); rej(e); });
+      child.on('exit', (code) => { clearTimeout(timer); code === 0 ? res() : rej(new Error(`farm browser ${mode} failed (exit ${code})`)); });
+    });
+  }
+
+  /** Opens a page in a foreground tab for the user (not an agent tab: the janitor never closes it). */
+  async function openForUser(url: string): Promise<void> {
+    await connect();
+    const { targetId } = await send('Target.createTarget', { url });
+    await send('Target.activateTarget', { targetId }).catch(() => {});
+  }
+
   return {
-    search, open, close, janitor, sweepLeftovers,
+    search, open, close, janitor, sweepLeftovers, restart, openForUser,
     list: () => [...tabs.values()].map((t) => ({ owner: t.owner, host: host(t.url), idleMs: Date.now() - t.lastUsed })),
     status: async () => ({ up: !!(await version()), port, tabs: tabs.size }),
   };

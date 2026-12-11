@@ -24,6 +24,8 @@ const DEFAULT_TOOL_STALL_MS = 600_000;
 const DEFAULT_WAITING_TOOL_MS = 7_000;
 const DEFAULT_FAST_DEATH_WINDOW_MS = 15_000;
 const DEFAULT_TRANSCRIPT_POLL_MS = 10_000;
+const DEFAULT_SUSPEND_GAP_MS = 30_000;
+const SPIN_STREAK = 25;
 const DEFAULT_BACKOFF_MS = [5_000, 20_000, 60_000];
 const DEFAULT_CB_THRESHOLD = 3;
 const DEFAULT_CB_WINDOW_MS = 600_000;
@@ -247,6 +249,8 @@ export const createRunner: CreateRunner = ({
   waitingToolMs = DEFAULT_WAITING_TOOL_MS,
   fastDeathWindowMs = DEFAULT_FAST_DEATH_WINDOW_MS,
   transcriptPollMs = DEFAULT_TRANSCRIPT_POLL_MS,
+  suspendGapMs = DEFAULT_SUSPEND_GAP_MS,
+  onSuspend,
   resolveSeat,
   isEnabled,
   claudeDirs,
@@ -608,6 +612,7 @@ export const createRunner: CreateRunner = ({
     let toolInFlightCount = 0;
     const recentToolSummaries: string[] = [];
     let consecutiveNonEditTools = 0;
+    const streakTargets = new Set<string>();
     let stalledAt: number | undefined;
     let pinnedTranscriptPath: string | undefined;
     let lastTranscriptSize = 0;
@@ -725,12 +730,15 @@ export const createRunner: CreateRunner = ({
           // searching and reading the web is the job of a research run, not a sign of being stuck
           if (isEdit || spec.mode !== 'tools' || WEB_TOOL_RE.test(toolName)) {
             consecutiveNonEditTools = 0;
+            streakTargets.clear();
           } else {
             consecutiveNonEditTools += 1;
+            streakTargets.add(toolSummary);
           }
 
           const repeatedSpin = recentToolSummaries.length >= 12 && new Set(recentToolSummaries).size <= 2;
-          const nonEditSpin = consecutiveNonEditTools >= 25;
+          // reading 25 different files is exploring; spinning is going over the same few again and again
+          const nonEditSpin = consecutiveNonEditTools >= SPIN_STREAK && streakTargets.size <= consecutiveNonEditTools / 2;
           const shouldSpin = !isEdit && (repeatedSpin || nonEditSpin);
           const wasSpinning = Boolean(record.flags?.spinning);
 
@@ -832,6 +840,8 @@ export const createRunner: CreateRunner = ({
       record.status = status;
       record.phase = undefined;
       record.endedAt = now();
+      // a run that finished was not stuck: keep the flag, drop the warning from its outcome
+      if (status === 'done' && record.diagnosis?.startsWith('spinning:')) record.diagnosis = undefined;
       if (status !== 'done') {
         record.error = errorMsg ?? status;
       }
@@ -945,9 +955,23 @@ export const createRunner: CreateRunner = ({
       10,
       Math.min(1_000, Math.floor(Math.min(runStallMs, waitingToolMs) / 2)),
     );
+    let lastTick = now();
     watchdogInterval = setInterval(() => {
-      if (entry.finalized || record.firstEventAt === undefined) return;
       const t = now();
+      const gap = t - lastTick;
+      lastTick = t;
+      if (entry.finalized || record.firstEventAt === undefined) return;
+      // the machine slept: wall time jumped while the agent could not run, so the sleep is not "no progress"
+      if (gap > suspendGapMs) {
+        record.lastProgressAt = t;
+        stalledAt = undefined;
+        if (record.phase === 'stalled') {
+          if (!record.flags?.spinning) record.diagnosis = undefined;
+          setPhase('working');
+        }
+        try { onSuspend?.(cloneRecord(record), gap); } catch { /* isolate callback errors */ }
+        return;
+      }
       const last = record.lastProgressAt ?? record.firstEventAt;
       const idleMs = t - last;
       const effectiveStallMs = toolInFlightCount > 0 ? runToolStallMs : runStallMs;

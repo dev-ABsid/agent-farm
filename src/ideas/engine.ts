@@ -34,6 +34,8 @@ export interface IdeaDeps {
   endBrowser?: (ownerPrefix: string) => void;   // revoke the session's browser access and close its tabs
   browserPages?: (ownerPrefix: string) => Record<string, { url: string; title: string }[]>;
   cancelRun: (id: string) => boolean;
+  metCaptcha?: (runId: string) => boolean;                                   // the run met a captcha
+  holdGate?: (owner: string, stillWanted: () => boolean) => Promise<void>;   // resolves once the user has solved it
   now?: () => number;
   random?: () => number;
 }
@@ -72,8 +74,18 @@ export function createIdeaEngine(d: IdeaDeps) {
     scout: 'Search for sparks and first ideas on', collide: 'Build two new ideas from two others on',
     champion: 'Pick the best bets and wild cards for', shortlist: 'Write the shortlist for',
   };
+  // a seat whose run met a captcha waits for the user to solve it, then runs that step again (once)
   async function runSeat(s: IdeaSession, seat: IdeaSeat, phase: string, prompt: string, mode: RunSpec['mode'], timeoutMs: number): Promise<string | null> {
-    if (!live(s)) return null;
+    const owner = `idea:${s.config.id}`;
+    for (let attempt = 0; ; attempt++) {
+      await d.holdGate?.(owner, () => live(s));
+      const r = await runSeatOnce(s, seat, phase, prompt, mode, timeoutMs);
+      if (!r.runId || attempt >= 1 || !d.metCaptcha?.(r.runId) || !live(s)) return r.text;
+    }
+  }
+
+  async function runSeatOnce(s: IdeaSession, seat: IdeaSeat, phase: string, prompt: string, mode: RunSpec['mode'], timeoutMs: number): Promise<{ text: string | null; runId?: string }> {
+    if (!live(s)) return { text: null };
     const c = s.config;
     const work = join(d.dir, c.id, 'work', seat.id);
     mkdirSync(work, { recursive: true });
@@ -85,11 +97,11 @@ export function createIdeaEngine(d: IdeaDeps) {
       ...(seat.effort ? { effort: seat.effort } : {}),
       ...(browse ? { browser: { owner: `idea:${c.id}:${seat.id}`, engine: k % 2 ? 'bing' : 'google' } } : {}),
       prompt: browse ? `${BROWSER_NOTE}\n\n${prompt}` : prompt, mode, cwd: work, room: 'moonshot', timeoutMs, label: `🚀 ${c.title.slice(0, 40)} · ${phase}`, brief: `${PHASE_BRIEF[phase.split(' ')[0]] ?? 'Work on'} “${c.title.slice(0, 80)}”`,
-      ...(c.bossKey ? { bossKey: c.bossKey } : {}),
+      ...(c.bossKey ? { bossKey: c.bossKey } : {}), owner: `idea:${c.id}`,
     };
     let rec: RunRecord;
     try { rec = await d.startRun(body); }
-    catch (err) { s.runs.push({ id: '-', seat: seat.id, phase, status: `not started: ${String(err instanceof Error ? err.message : err).slice(0, 200)}` }); save(s); return null; }
+    catch (err) { s.runs.push({ id: '-', seat: seat.id, phase, status: `not started: ${String(err instanceof Error ? err.message : err).slice(0, 200)}` }); save(s); return { text: null }; }
     const entry: IdeaRun = { id: rec.id, seat: seat.id, phase, status: 'running' };
     s.runs.push(entry); save(s);
     for (let hops = 0; ; hops++) {
@@ -101,7 +113,7 @@ export function createIdeaEngine(d: IdeaDeps) {
     entry.status = rec.status;
     save(s);
     const text = rec.finalText ?? '';
-    return rec.status === 'done' && text.trim().length > MIN_REPLY ? text : null;
+    return { text: rec.status === 'done' && text.trim().length > MIN_REPLY ? text : null, runId: rec.id };
   }
 
   function addIdeas(s: IdeaSession, seat: string, round: string, text: string) {

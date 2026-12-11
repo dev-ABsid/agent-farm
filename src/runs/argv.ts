@@ -4,6 +4,12 @@ import type { BuildArgv } from '../core/contracts-s2.ts';
 const MAX_PROMPT_BYTES = 100 * 1024;
 const MCP_SCRIPT = path.join(import.meta.dirname, '../web/mcp.ts');
 const FARMWEB_TOOLS = 'mcp__farmweb__browser_search,mcp__farmweb__browser_open';
+// the claude.ai Slack connector: Watchtower runs may only read; everything that writes or changes state is denied outright
+export const SLACK_READ_TOOLS = new Set(['slack_search_public_and_private', 'slack_search_public', 'slack_read_thread', 'slack_read_channel', 'slack_read_user_profile', 'slack_search_users', 'slack_search_channels']
+  .map((t) => `mcp__claude_ai_Slack__${t}`));
+const SLACK_WRITE_TOOLS = ['slack_send_message', 'slack_send_message_draft', 'slack_schedule_message', 'slack_add_reaction', 'slack_create_canvas', 'slack_update_canvas',
+  'slack_create_conversation', 'slack_create_list', 'slack_add_list_record', 'slack_update_list', 'slack_update_list_record', 'slack_add_list_comment', 'slack_update_list_comment',
+  'slack_create_todo', 'slack_update_todo', 'slack_complete_file_upload', 'slack_get_file_upload_url'].map((t) => `mcp__claude_ai_Slack__${t}`).join(',');
 const farmwebEnv = (token: string) => ({ FARM_WEB_TOKEN: token, ...(process.env.FARM_URL ? { FARM_URL: process.env.FARM_URL } : {}) });
 
 // codex takes the farm browser as an MCP server through -c; "approve" because exec has no one to ask
@@ -53,11 +59,16 @@ export const buildArgv: BuildArgv = (spec, { home }) => {
         'stream-json',
         '--verbose',
         '--include-partial-messages',
-        ...(spec.keepSession || spec.resumeSessionId ? [] : ['--no-session-persistence']),
+        // sessions are kept so `farm say` / `farm pause` can resume them; only chat-only runs (meetings, Moonshot, Watchtower) stay throwaway
+        ...(spec.keepSession || spec.resumeSessionId || spec.mode !== 'text' ? [] : ['--no-session-persistence']),
         ...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
       ];
       const web = spec.browser?.token ? `,${FARMWEB_TOOLS}` : '';
-      if (spec.mode === 'text') {
+      const slack = spec.mode === 'text' ? (spec.slackTools ?? []).filter((t) => SLACK_READ_TOOLS.has(t)) : [];
+      if (slack.length) {
+        // only ToolSearch (it waits for a connector that is still connecting); of the claude.ai connectors only these Slack reads are allowed (-p denies the rest)
+        args.push('--tools', 'ToolSearch', '--allowedTools', ['ToolSearch', ...slack].join(','), '--disallowedTools', SLACK_WRITE_TOOLS);
+      } else if (spec.mode === 'text') {
         args.push('--tools', '', '--strict-mcp-config', ...(web ? ['--allowedTools', FARMWEB_TOOLS] : []));
       } else if (spec.mode === 'read') {
         args.push('--allowedTools', `Read,Grep,Glob${web}`, '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');

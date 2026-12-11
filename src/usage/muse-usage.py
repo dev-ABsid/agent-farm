@@ -33,7 +33,7 @@ def main():
                     'resetsAt': usage.get('resetsAt'), 'quotaStatus': usage.get('quotaStatus'),
                     'topupBalance': sub.get('topupBalance'), 'topupTotal': sub.get('topupTotal'),
                     'topupLabel': sub.get('topupRowValueLabel')}
-    return {'ok': False, 'error': f'usage action changed (HTTP {r.status_code}): copy the new next-action id from the settings request'}
+    return {'ok': False, 'error': f'usage action changed (HTTP {r.status_code}): muse.ai changed the id; see Muse usage in the agent-farm skill'}
 
 if __name__ == '__main__':
     try:

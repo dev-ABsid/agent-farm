@@ -106,4 +106,24 @@ describe('moonshot engine', () => {
       assert.equal(existsSync(join(cwd, '.farm', 'ideas', 'idea-t1', 'outcome.md')), false);
     } finally { rmSync(dir, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); }
   });
+  it('a seat whose run met a captcha waits for the user, then runs that step again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tt-')), cwd = mkdtempSync(join(tmpdir(), 'tt-cwd-'));
+    try {
+      const h = harness(dir);
+      let held = true, gates = 0;
+      const engine = createIdeaEngine({ ...h.deps,
+        metCaptcha: (id: string) => id === 'run-1',
+        holdGate: async (owner: string) => { if (owner !== 'idea:idea-t1') throw new Error(owner); gates++; while (held && gates > 3) await new Promise((r) => setTimeout(r, 5)); },
+      });
+      engine.start(cfg(cwd));
+      await new Promise((r) => setTimeout(r, 30));
+      held = false;
+      const s = await settle(engine, 'idea-t1');
+      assert.equal(s.state, 'done');
+      const scouts = h.bodies.filter((b) => String(b.label).endsWith('scout'));
+      assert.equal(scouts.length, 4);   // three seats, and seat a once more after its captcha
+      assert.equal(scouts.filter((b) => b.seat === 'a').length, 2);
+      assert.ok(h.bodies.every((b) => b.owner === 'idea:idea-t1'));
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); }
+  });
 });

@@ -6,7 +6,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Engine, FarmBrowser } from './browser.ts';
-import { engineFor } from './browser.ts';
+import { CaptchaHold, engineFor } from './browser.ts';
+
+/** What an agent reads when its browser call met a captcha: stop, report it, wait to be told to carry on. */
+export const captchaHoldText = (site: string, url: string) =>
+  `CAPTCHA HOLD: ${site} showed a captcha or bot check. Do not work around it (no other search engines, mirrors, proxies or archive copies). `
+  + `The farm has put this work on hold and asked the user to solve it. End your turn now: give what you have so far and finish with the line [[captcha: ${url}]]. You will be told when to carry on.`;
+const holdOr = (err: unknown): string => { if (err instanceof CaptchaHold) return captchaHoldText(err.site, err.url); throw err; };
 
 export interface BrowserGrant { owner: string; token: string; cursorDir?: string }
 interface TokenRec { owner: string; engine: Engine; expires: number }
@@ -107,7 +113,8 @@ export function createWebService(o: { browser: FarmBrowser; home: string; cursor
     if (!r) throw Object.assign(new Error('this browser session has ended'), { status: 403 });
     const eng = engine === 'google' || engine === 'bing' || engine === 'duckduckgo' ? engine : r.engine;
     const n = spend(r.owner);
-    const res = await o.browser.search(r.owner, String(query ?? ''), eng);
+    let res: Awaited<ReturnType<FarmBrowser['search']>>;
+    try { res = await o.browser.search(r.owner, String(query ?? ''), eng); } catch (err) { return holdOr(err); }
     if (!res.results.length) return (res.note ?? 'No results.') + left(n);
     const lines = res.results.map((x, i) => `${i + 1}. ${x.title.replace(/\s+/g, ' ')}\n   ${x.url}${x.snippet ? `\n   ${x.snippet.replace(/\s+/g, ' ')}` : ''}`);
     return `${({ google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo' } as const)[res.engine]} results for "${String(query).slice(0, 200)}"${res.note ? ` (${res.note})` : ''}:\n${lines.join('\n')}${left(n)}`;
@@ -117,7 +124,8 @@ export function createWebService(o: { browser: FarmBrowser; home: string; cursor
     const r = resolve(token);
     if (!r) throw Object.assign(new Error('this browser session has ended'), { status: 403 });
     const n = spend(r.owner);
-    const p = await o.browser.open(r.owner, String(url ?? ''), Number.isFinite(Number(offset)) ? Number(offset) : 0);
+    let p: Awaited<ReturnType<FarmBrowser['open']>>;
+    try { p = await o.browser.open(r.owner, String(url ?? ''), Number.isFinite(Number(offset)) ? Number(offset) : 0); } catch (err) { return holdOr(err); }
     const list = pages.get(r.owner) ?? [];
     if (isContentPage(p.url, p.title, p.text) && !list.some((x) => x.url === p.url)) { list.push({ url: p.url, title: p.title }); pages.set(r.owner, list); }
     const part = p.nextOffset != null || Number(offset) > 0

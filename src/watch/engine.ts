@@ -7,8 +7,10 @@ import { flog, localDay } from '../logging/farm-log.ts';
 import { SEAT_ALIASES } from '../runs/seats.ts';
 import { assertReadOnly, cardFromNotification, parseApiInclude, requesterFrom, type GhNotification, type GhResult } from './github.ts';
 import { parseWakeReply, wakePrompt } from './prompt.ts';
+import { parseSlackCheck, slackCheckPrompt, slackGapMs, slackGroup, slackKind, slackWakePrompt, SLACK_CHECK_TOOLS, SLACK_WAKE_TOOLS } from './slack.ts';
 
-export type CardKind = 'mention' | 'review' | 'assign' | 'ci' | 'stale';
+export type CardKind = 'mention' | 'review' | 'assign' | 'ci' | 'stale' | 'dm' | 'thread';
+type WatcherId = 'github' | 'stale' | 'slack' | 'janitor';
 export type CardState = 'new' | 'reading' | 'ready' | 'failed' | 'dismissed' | 'sent';
 
 export interface CardAgent {
@@ -24,15 +26,16 @@ export interface CardAgent {
 
 export interface WatchCard {
   id: string;           // see "Card ids" below
-  watcher: 'github';
+  watcher: 'github' | 'slack';
   kind: CardKind;
-  repo: string;         // "owner/name"
+  repo: string;         // "owner/name"; for Slack the channel ("#peer-reviews", "DM", "Group DM")
   number: number | null;// PR or issue number, null for CI cards
   title: string;        // PR/issue/CI title, ≤ 200 chars
   url: string;          // https://github.com/... page to open (comment URL when known)
   from: string | null;  // GitHub login that triggered it, null when unknown
   reason: string;       // short human line: "mentioned you", "requested your review", "assigned you",
                         //   "CI failed", "no activity for 2 days"
+  at?: number;          // ms epoch when it really happened: the Slack message, the GitHub comment or notification
   createdAt: number;    // ms epoch when the card was made
   updatedAt: number;    // ms epoch of the last change to this card
   state: CardState;
@@ -45,7 +48,7 @@ export interface WatchCard {
 }
 
 export interface WatcherStatus {
-  id: 'github' | 'stale' | 'janitor';
+  id: WatcherId;
   name: string;         // "GitHub", "Stale PRs", "Janitor"
   icon: string;         // "🐙", "⏳", "🧹"
   intervalMs: number;
@@ -61,7 +64,7 @@ export interface WatcherStatus {
 export interface WatchSummary {
   enabled: boolean;
   login: string | null;       // GitHub login (from `gh api user`), null until known
-  watchers: WatcherStatus[];  // always in the order github, stale, janitor
+  watchers: WatcherStatus[];  // always in the order github, stale, slack, janitor
   cards: WatchCard[];         // newest first; excludes dismissed cards; includes 'sent' cards for 24 h
   wakesToday: number;         // automatic + manual agent runs started since local midnight
   wakeCap: number;            // default 20
@@ -87,6 +90,9 @@ interface WatchConfig {
   wakeCap: number;
   agentSeat: { alias: string; effort: string };
   autoWake: CardKind[];
+  slackEnabled: boolean;
+  slackSeat: string;                                // the check run: needs a Claude profile with the claude.ai Slack connector
+  slackWakeSeat: { alias: string; effort: string }; // wakes for Slack cards (same profile requirement)
 }
 
 interface WatcherPersist {
@@ -95,7 +101,7 @@ interface WatcherPersist {
   lastError: string | null;
 }
 
-type InternalCard = WatchCard & { commentApi?: string; fromTried?: boolean };
+type InternalCard = WatchCard & { commentApi?: string; fromTried?: boolean; slackGroup?: string; slackChannel?: string; slackThreadTs?: string | null };
 
 interface WatchState {
   cards: InternalCard[];
@@ -107,7 +113,10 @@ interface WatchState {
   wakes: { day: string; count: number };
   login: string | null;
   seenAt: number;             // when the user last opened the Watchtower: clears the switch badge, not the cards
-  watchers: Record<'github' | 'stale' | 'janitor', WatcherPersist>;
+  watchers: Record<WatcherId, WatcherPersist>;
+  slackMe: string | null;     // the user's Slack id, learned from the first check
+  slackNextAt: number | null; // random gap: 10–15 min in the Pakistan day, 15–20 min at night
+  slackBaselineDone: boolean;
 }
 
 interface SearchPr {
@@ -118,14 +127,18 @@ interface SearchPr {
   updatedAt: string;
 }
 
-const VALID_KINDS = new Set<CardKind>(['mention', 'review', 'assign', 'ci', 'stale']);
+const VALID_KINDS = new Set<CardKind>(['mention', 'review', 'assign', 'ci', 'stale', 'dm', 'thread']);
 const KIND_LABEL: Record<CardKind, string> = {
   mention: 'mention',
   review: 'review',
   assign: 'assigned',
   ci: 'CI',
   stale: 'stale PR',
+  dm: 'DM',
+  thread: 'thread',
 };
+const SLACK_LATE_MS = 20 * 60_000;
+const SLACK_REASON: Record<string, string> = { mention: 'mentioned you', dm: 'sent you a DM', thread: 'replied in a thread you are in' };
 
 const TICK_MS = 30_000;
 const JANITOR_MS = 600_000;
@@ -142,7 +155,10 @@ const defaultConfig = (): WatchConfig => ({
   staleAfterHours: 48,
   wakeCap: 20,
   agentSeat: { alias: 'sonnet-ir', effort: 'low' },
-  autoWake: ['mention', 'review'],
+  autoWake: ['mention', 'review', 'dm'],
+  slackEnabled: true,
+  slackSeat: 'haiku',
+  slackWakeSeat: { alias: 'sonnet', effort: 'low' },
 });
 
 const defaultState = (day: string): WatchState => ({
@@ -158,8 +174,12 @@ const defaultState = (day: string): WatchState => ({
   watchers: {
     github: { lastRunAt: null, lastOkAt: null, lastError: null },
     stale: { lastRunAt: null, lastOkAt: null, lastError: null },
+    slack: { lastRunAt: null, lastOkAt: null, lastError: null },
     janitor: { lastRunAt: null, lastOkAt: null, lastError: null },
   },
+  slackMe: null,
+  slackNextAt: null,
+  slackBaselineDone: false,
 });
 
 function maskError(stderr: string, fallback: string): string {
@@ -192,6 +212,13 @@ function loadConfigFile(path: string): WatchConfig {
       if (typeof seat.alias === 'string' && seat.alias) cfg.agentSeat.alias = seat.alias;
       if (typeof seat.effort === 'string' && seat.effort) cfg.agentSeat.effort = seat.effort;
     }
+    if (typeof raw.slackEnabled === 'boolean') cfg.slackEnabled = raw.slackEnabled;
+    if (typeof raw.slackSeat === 'string' && raw.slackSeat) cfg.slackSeat = raw.slackSeat;
+    if (raw.slackWakeSeat && typeof raw.slackWakeSeat === 'object' && !Array.isArray(raw.slackWakeSeat)) {
+      const seat = raw.slackWakeSeat as Record<string, unknown>;
+      if (typeof seat.alias === 'string' && seat.alias) cfg.slackWakeSeat.alias = seat.alias;
+      if (typeof seat.effort === 'string' && seat.effort) cfg.slackWakeSeat.effort = seat.effort;
+    }
     if (Array.isArray(raw.autoWake)) {
       cfg.autoWake = raw.autoWake.filter((k): k is CardKind => typeof k === 'string' && VALID_KINDS.has(k as CardKind));
     }
@@ -209,8 +236,9 @@ export function createWatchEngine(d: WatchDeps) {
 
   // Comment bodies stay strictly in memory so patient data never lands in state.json or logs.
   const commentMem = new Map<string, string>();
-  const checks = { github: 0, stale: 0, janitor: 0 };
-  const found = { github: 0, stale: 0, janitor: 0 };
+  const slackMem = new Map<string, string[]>();   // Slack message texts per card, newest last: memory only
+  const checks = { github: 0, stale: 0, slack: 0, janitor: 0 };
+  const found = { github: 0, stale: 0, slack: 0, janitor: 0 };
 
   let cfg: WatchConfig = loadConfigFile(configPath);
   let state: WatchState = defaultState(localDay(now()));
@@ -263,8 +291,11 @@ export function createWatchEngine(d: WatchDeps) {
       if (raw.wakes && typeof raw.wakes.day === 'string' && typeof raw.wakes.count === 'number') state.wakes = raw.wakes;
       if (typeof raw.login === 'string' || raw.login === null) state.login = raw.login;
       if (typeof raw.seenAt === 'number' && Number.isFinite(raw.seenAt)) state.seenAt = raw.seenAt;
+      if (typeof raw.slackMe === 'string' && /^[UW][A-Z0-9]+$/.test(raw.slackMe)) state.slackMe = raw.slackMe;
+      if (typeof raw.slackNextAt === 'number' && Number.isFinite(raw.slackNextAt)) state.slackNextAt = raw.slackNextAt;
+      if (typeof raw.slackBaselineDone === 'boolean') state.slackBaselineDone = raw.slackBaselineDone;
       if (raw.watchers && typeof raw.watchers === 'object') {
-        for (const id of ['github', 'stale', 'janitor'] as const) {
+        for (const id of ['github', 'stale', 'slack', 'janitor'] as const) {
           const w = raw.watchers[id];
           if (w && typeof w === 'object') {
             state.watchers[id] = {
@@ -277,6 +308,8 @@ export function createWatchEngine(d: WatchDeps) {
       }
       let recovered = false;
       for (const c of state.cards) {
+        // Slack cards made before "at" existed: their id ends with the first message's ts
+        if (c.watcher === 'slack' && !c.at) { const ts = Number(c.id.split(':').pop()); if (ts > 0) c.at = Math.round(ts * 1000); }
         if (c.state === 'reading') {
           c.state = 'failed';
           c.updatedAt = t;
@@ -390,14 +423,29 @@ export function createWatchEngine(d: WatchDeps) {
     const numTag = card.number !== null ? `#${card.number}` : '';
     const slash = card.repo.indexOf('/');
     const repoName = slash >= 0 ? card.repo.slice(slash + 1) : card.repo;
-    const seatAlias = cfg.agentSeat.alias;
+    const isSlack = card.watcher === 'slack';
+    // Slack wakes read the thread through the claude.ai connector, so they run on a profile that has it
+    const seatAlias = isSlack ? cfg.slackWakeSeat.alias : cfg.agentSeat.alias;
     const seatMeta = SEAT_ALIASES[seatAlias];
 
     let rec: RunRecord;
     try {
-      const inputs = await gatherWakeInputs(card);
       mkdirSync(workDir, { recursive: true });
-      rec = await d.startRun({
+      if (isSlack) rec = await d.startRun({
+        seat: seatAlias,
+        effort: cfg.slackWakeSeat.effort,
+        mode: 'text',
+        slackTools: SLACK_WAKE_TOOLS,
+        prompt: slackWakePrompt({ channelName: card.repo, from: card.from ?? 'someone', reason: card.reason, url: card.url,
+          messages: slackMem.get(card.id) ?? [], channel: card.slackChannel ?? '', threadTs: card.slackThreadTs ?? null }),
+        cwd: workDir,
+        room: 'watchtower',
+        label: `💬 ${KIND_LABEL[card.kind]} · ${card.from ?? card.repo}`,
+        brief: `Read why ${card.from ?? 'someone'} ${card.reason} in ${card.repo} and draft a reply`,
+        timeoutMs: 300_000,
+        requestId: `watch-${randomUUID().slice(0, 8)}`,
+      });
+      else rec = await (async () => { const inputs = await gatherWakeInputs(card); return d.startRun({
         seat: seatAlias,
         effort: cfg.agentSeat.effort,
         mode: 'text',
@@ -419,7 +467,7 @@ export function createWatchEngine(d: WatchDeps) {
         brief: `Read why ${card.reason} on ${card.repo}${numTag} and draft a reply`,
         timeoutMs: 300_000,
         requestId: `watch-${randomUUID().slice(0, 8)}`,
-      });
+      }); })();
     } catch (err) {
       const tErr = now();
       const msg = String(err instanceof Error ? err.message : err).slice(0, 120);
@@ -584,13 +632,15 @@ export function createWatchEngine(d: WatchDeps) {
       if (isBaseline && Date.parse(n.updated_at) < cutoff24h) continue;
 
       let commentApi: string | undefined;
+      let commentAt: number | undefined;
       if (base.kind === 'mention' && n.subject.latest_comment_url) {
         commentApi = n.subject.latest_comment_url.replace(/^https:\/\/api\.github\.com\//, '');
         const cRes = await runGh(['api', commentApi]);
         if (cRes.code === 0) {
           try {
-            const cData = JSON.parse(cRes.stdout) as { user?: { login?: string }; html_url?: string; body?: string };
+            const cData = JSON.parse(cRes.stdout) as { user?: { login?: string }; html_url?: string; body?: string; created_at?: string };
             if (cData.user?.login) base.from = cData.user.login;
+            if (cData.created_at && Number.isFinite(Date.parse(cData.created_at))) commentAt = Date.parse(cData.created_at);
             if (cData.html_url) base.url = cData.html_url;
             if (typeof cData.body === 'string') commentMem.set(base.id, cData.body);
           } catch { /* ignore malformed comment payload */ }
@@ -607,8 +657,10 @@ export function createWatchEngine(d: WatchDeps) {
       if (autoWake) projectedWakes++;
 
       const tCard = now();
+      const happened = commentAt ?? Date.parse(n.updated_at);
       const card: InternalCard = {
         ...base,
+        ...(Number.isFinite(happened) ? { at: happened } : {}),
         createdAt: tCard,
         updatedAt: tCard,
         state: 'new',
@@ -643,6 +695,106 @@ export function createWatchEngine(d: WatchDeps) {
         flog('warn', 'watch', 'auto-wake error', { cardId: id, error: String(err instanceof Error ? err.message : err).slice(0, 120) });
       });
     }
+  }
+
+  /** One small read-only Claude run searches Slack (the farm cannot call the claude.ai connector itself). */
+  async function runSlack(): Promise<void> {
+    const t0 = now();
+    const w = state.watchers.slack;
+    const isBaseline = !state.slackBaselineDone;
+    // look back to the last good check, with a 2-minute overlap (messages already seen are skipped); 24 h the first time
+    const sinceMs = isBaseline || !w.lastOkAt ? t0 - DAY_MS : Math.max(t0 - DAY_MS, w.lastOkAt - 120_000);
+    state.slackNextAt = t0 + slackGapMs(t0);
+    const fail = (msg: string, extra: Record<string, unknown> = {}) => {
+      state.slackNextAt = t0 + 3 * 60_000;   // a failed check (e.g. the connector was still connecting) is retried soon
+      w.lastRunAt = t0; w.lastError = msg.slice(0, 200); save();
+      flog('warn', 'watch', 'slack check failed', { watcher: 'slack', ...extra });
+    };
+    let rec: RunRecord;
+    try {
+      mkdirSync(workDir, { recursive: true });
+      rec = await d.startRun({
+        seat: cfg.slackSeat, mode: 'text', slackTools: SLACK_CHECK_TOOLS,
+        prompt: slackCheckPrompt(Math.floor(sinceMs / 1000), state.slackMe),
+        cwd: workDir, room: 'watchtower', label: '💬 Slack check', brief: 'Look for new Slack mentions, DMs and thread replies',
+        timeoutMs: 240_000, requestId: `slack-${randomUUID().slice(0, 8)}`,
+      });
+      for (let hops = 0; ; hops++) {
+        rec = await d.waitRun(rec.id);
+        if (!rec.retriedAs || hops >= 3) break;
+        rec = { ...rec, id: rec.retriedAs };
+      }
+    } catch (err) { return fail(`could not start the Slack check: ${String(err instanceof Error ? err.message : err)}`); }
+    if (rec.status !== 'done') return fail(`the Slack check ${rec.status}`, { runId: rec.id, status: rec.status });
+    const parsed = parseSlackCheck(rec.finalText ?? '');
+    if (!parsed) {
+      const said = /"error"\s*:\s*"([^"]{1,160})/.exec(rec.finalText ?? '')?.[1];
+      return fail(said ? `the Slack check could not reach Slack: ${said}` : 'the Slack check did not return a list (is the Slack connector connected in claude.ai?)', { runId: rec.id });
+    }
+    if (parsed.me) state.slackMe = parsed.me;
+    const me = state.slackMe;
+
+    const seenSet = new Set(state.seen);
+    let projectedWakes = wakesToday(t0);
+    const toWake: string[] = [];
+    let made = 0;
+    const items = parsed.items.filter((i) => i.fromId !== me && Number(i.ts) * 1000 >= t0 - DAY_MS).sort((a, b) => Number(a.ts) - Number(b.ts));
+    for (const i of items) {
+      const key = `s:${i.channel}:${i.ts}`;
+      if (seenSet.has(key)) continue;
+      seenSet.add(key);
+      state.seen.push(key);
+      const kind = slackKind(i, me);
+      if (state.muted.includes(`${kind}:${i.channelName}`)) continue;
+      const group = slackGroup(i);
+      const line = `${i.fromName}: ${i.text}`;
+      // more messages in a conversation that already has an unread card join it
+      const open = state.cards.find((c) => c.slackGroup === group && !c.readAt && (c.state === 'new' || c.state === 'ready' || c.state === 'failed'));
+      if (open) {
+        const msgs = slackMem.get(open.id) ?? [];
+        msgs.push(line); slackMem.set(open.id, msgs.slice(-20));
+        const n = (Number(/\((\d+) messages\)$/.exec(open.title)?.[1]) || 1) + 1;
+        open.title = `${open.from ?? 'someone'} in ${open.repo} (${n} messages)`.slice(0, 200);
+        if (kind === 'mention' && open.kind !== 'mention') { open.kind = 'mention'; open.reason = SLACK_REASON.mention; }
+        if (i.permalink) open.url = i.permalink;
+        open.at = Math.max(open.at ?? 0, Math.round(Number(i.ts) * 1000));
+        open.updatedAt = now();
+        continue;
+      }
+      const autoWake = !isBaseline && cfg.autoWake.includes(kind) && projectedWakes < cfg.wakeCap;
+      if (autoWake) projectedWakes++;
+      const tCard = now();
+      const card: InternalCard = {
+        id: `slack:${group}:${i.ts}`, watcher: 'slack', kind, repo: i.channelName, number: null,
+        title: `${i.fromName} in ${i.channelName}`.slice(0, 200), url: i.permalink, from: i.fromName, reason: SLACK_REASON[kind],
+        at: Math.round(Number(i.ts) * 1000),
+        createdAt: tCard, updatedAt: tCard, state: 'new', autoWake,
+        slackGroup: group, slackChannel: i.channel, slackThreadTs: i.threadTs,
+      };
+      slackMem.set(card.id, [line]);
+      state.cards.push(card);
+      made++;
+      if (autoWake) toWake.push(card.id);
+    }
+    if (isBaseline) state.slackBaselineDone = true;
+    w.lastRunAt = t0; w.lastOkAt = t0; w.lastError = null;
+    checks.slack++;
+    found.slack += made;
+    save();
+    flog('info', 'watch', 'slack check ok', { watcher: 'slack', items: parsed.items.length, made, autoWake: toWake.length, baseline: isBaseline, runId: rec.id, durationMs: now() - t0 });
+    for (const id of toWake) {
+      void wake(id, false).catch((err) => {
+        flog('warn', 'watch', 'auto-wake error', { cardId: id, error: String(err instanceof Error ? err.message : err).slice(0, 120) });
+      });
+    }
+  }
+
+  let slackRunning: Promise<void> | null = null;
+  function slackOnce(): Promise<void> {
+    slackRunning ??= runSlack().catch((err) => {
+      flog('warn', 'watch', 'slack check error', { watcher: 'slack', error: String(err instanceof Error ? err.message : err).slice(0, 120) });
+    }).finally(() => { slackRunning = null; });
+    return slackRunning;
   }
 
   async function runStale(): Promise<void> {
@@ -699,6 +851,7 @@ export function createWatchEngine(d: WatchDeps) {
         url: pr.url,
         from: null,
         reason: `no activity for ${days} days`,
+        at: Date.parse(pr.updatedAt),
         createdAt: tCard,
         updatedAt: tCard,
         state: 'new',
@@ -749,6 +902,9 @@ export function createWatchEngine(d: WatchDeps) {
       const staleNext = state.watchers.stale.lastRunAt === null ? 0 : state.watchers.stale.lastRunAt + cfg.staleEveryMs;
       if (staleNext <= t) await serial(runStale);
 
+      // a Slack check waits minutes for its run, so it has its own lane and never holds up the GitHub checks
+      if (cfg.slackEnabled && (state.slackNextAt ?? 0) <= t) void slackOnce();
+
       const janNext = state.watchers.janitor.lastRunAt === null ? 0 : state.watchers.janitor.lastRunAt + JANITOR_MS;
       if (janNext <= t) await serial(runJanitor);
     } finally {
@@ -756,8 +912,8 @@ export function createWatchEngine(d: WatchDeps) {
     }
   }
 
-  function watcherHealth(id: 'github' | 'stale' | 'janitor', intervalMs: number, t: number): WatcherStatus['health'] {
-    if (!cfg.enabled) return 'off';
+  function watcherHealth(id: WatcherId, intervalMs: number, t: number): WatcherStatus['health'] {
+    if (!cfg.enabled || (id === 'slack' && !cfg.slackEnabled)) return 'off';
     const w = state.watchers[id];
     if (w.lastError && (w.lastRunAt ?? 0) > (w.lastOkAt ?? 0)) return 'broken';
     if (id === 'janitor') {
@@ -773,8 +929,13 @@ export function createWatchEngine(d: WatchDeps) {
     return 'ok';
   }
 
-  function buildStatus(id: 'github' | 'stale' | 'janitor', name: string, icon: string, intervalMs: number, t: number): WatcherStatus {
+  function buildStatus(id: WatcherId, name: string, icon: string, intervalMs: number, t: number): WatcherStatus {
     const w = state.watchers[id];
+    if (id === 'slack') {
+      return { id, name, icon, intervalMs, lastRunAt: w.lastRunAt, lastOkAt: w.lastOkAt,
+        nextRunAt: cfg.enabled && cfg.slackEnabled ? (state.slackNextAt ?? t) : null, lastError: w.lastError,
+        health: watcherHealth(id, intervalMs, t), checks: checks[id], found: found[id] };
+    }
     return {
       id,
       name,
@@ -823,6 +984,7 @@ export function createWatchEngine(d: WatchDeps) {
         watchers: [
           buildStatus('github', 'GitHub', '🐙', githubInterval(), t),
           buildStatus('stale', 'Stale PRs', '⏳', cfg.staleEveryMs, t),
+          buildStatus('slack', 'Slack', '💬', SLACK_LATE_MS, t),
           buildStatus('janitor', 'Janitor', '🧹', JANITOR_MS, t),
         ],
         cards,
@@ -835,7 +997,8 @@ export function createWatchEngine(d: WatchDeps) {
       };
     },
 
-    async checkNow(watcher: 'github' | 'stale'): Promise<void> {
+    async checkNow(watcher: 'github' | 'stale' | 'slack'): Promise<void> {
+      if (watcher === 'slack') return slackOnce();
       await serial(watcher === 'github' ? runGithub : runStale);
     },
 
@@ -862,6 +1025,7 @@ export function createWatchEngine(d: WatchDeps) {
         if (!state.muted.includes(key)) state.muted.push(key);
       }
       commentMem.delete(card.id);
+      slackMem.delete(card.id);
       save();
       flog('info', 'watch', 'card dismissed', { cardId: card.id, kind: card.kind, repo: card.repo, mute });
     },

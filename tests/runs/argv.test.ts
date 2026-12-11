@@ -65,7 +65,6 @@ describe('buildArgv', () => {
             'stream-json',
             '--verbose',
             '--include-partial-messages',
-            '--no-session-persistence',
             '--permission-mode',
             'acceptEdits',
             '--allowedTools',

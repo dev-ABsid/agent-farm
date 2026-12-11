@@ -57,6 +57,9 @@ export interface AgentRecord {
   ended: boolean;
   room?: string;                    // explicit city room for agents launched via `farm run`
   runId?: string;                   // set for agents launched via `farm run`
+  paused?: boolean;                 // the user paused it (`farm pause`); its session is kept
+  pausing?: boolean;                // pause asked for, the current turn is still ending
+  queued?: number;                  // messages from the user waiting for its next turn
 }
 
 export interface UsageWindow { usedPercent: number; resetsAt: string | null; label?: string }

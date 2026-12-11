@@ -12,12 +12,15 @@ import { resolveSeats, SEAT_ALIASES, TOOL_CAPABLE, DEFAULT_ACCOUNT, DEFAULT_FALL
 import { uploadMuseMeetingFiles } from './meeting/muse-files.ts';
 import { scratchDirFor, prepareWorktree } from './meeting/worktree.ts';
 import { applyEffort, availableModels } from './runs/effort.ts';
+import { SLACK_READ_TOOLS } from './runs/argv.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createIdeaEngine, ideaSummary, type IdeaSeat } from './ideas/engine.ts';
 import { createWatchEngine } from './watch/engine.ts';
 import type { GhResult } from './watch/github.ts';
 import type { WebService } from './web/service.ts';
+import { CAPTCHA_NOTE, type Captchas } from './captcha/captchas.ts';
+import { AgentError, type Agents } from './runs/agents.ts';
 
 const AGY_BIN = join(homedir(), '.gemini/bin/agy');
 
@@ -40,6 +43,7 @@ export interface ApiDeps {
   isEnabled: (accountId: string) => boolean;
   setAccountEnabled: (id: string, enabled: boolean) => Promise<AccountRecord | null>;
   loops?: Loops;
+  agents?: Agents;   // message / pause / resume a working run or loop (src/runs/agents.ts)
   history?: History;
   openUrl?: (url: string) => void;   // hands a vscode:// link to the desktop VS Code (the board may run inside its integrated browser)
   bossKeyFor?: (sessionId: string) => string | undefined;   // the boss on the board for a chat session id
@@ -49,6 +53,10 @@ export interface ApiDeps {
   gh?: (args: string[]) => Promise<GhResult>;
   web?: WebService;   // the shared farm browser (src/web)
   webTabs?: () => unknown;
+  captchas?: Captchas;   // held work waiting for the user to solve a captcha (src/captcha)
+  captchaAction?: (id: string, action: 'open' | 'solved') => Promise<{ ok: boolean; error?: string }>;
+  needs?: () => { unfinished: unknown[] };          // finished runs that said they were not done (board: Waiting on you)
+  dismissNeed?: (runId: string) => boolean;
 }
 
 const readCapped = (file: string, cap: number) => {
@@ -118,6 +126,18 @@ export function createApi(d: ApiDeps) {
       brief: str(b.brief, 200).replace(/\s+/g, ' ').trim() || briefOf(taskText || prompt),
       ...(b.room ? { room: String(b.room) } : {}), ...(bossKey ? { bossKey } : {}),
     };
+    if (Array.isArray(b.slackTools) && b.slackTools.length) {
+      if (provider !== 'claude' || mode !== 'text') return bad('slackTools need a claude run in text mode');
+      const tools = b.slackTools.map(String);
+      const bad1 = tools.find((t: string) => !SLACK_READ_TOOLS.has(t));
+      if (bad1) return bad(`not a read-only Slack tool: ${bad1.slice(0, 80)}`);
+      spec.slackTools = tools;
+    }
+    if (b.owner !== undefined) {
+      const owner = str(b.owner, 160);
+      if (!/^(mtg|idea|loop|run):[A-Za-z0-9._-]+$/.test(owner)) return bad('owner must look like mtg:<id>, idea:<id>, loop:<id> or run:<id>');
+      spec.owner = owner;
+    }
     // browser: true (own tab for this run) or { owner, engine } (a meeting or Moonshot seat keeps one tab across its turns)
     if (b.browser && d.web) {
       const owner = b.browser === true ? `run:${spec.requestId}` : str(b.browser.owner, 160);
@@ -126,6 +146,8 @@ export function createApi(d: ApiDeps) {
       const g = await d.web.grant(owner, provider, mode, engine);
       if (g) spec.browser = g;
     }
+    // agents with tools or the browser are told to stop and report a captcha instead of working around it
+    if (provider !== 'muse' && provider !== 'mirai' && (mode !== 'text' || spec.browser)) spec.prompt = `${spec.prompt}\n\n${CAPTCHA_NOTE}`;
     const wantsLoop = ['until', 'doneFile', 'doneCmd'].some((k) => typeof b[k] === 'string' && b[k].length > 0);
     if (wantsLoop) {
       if (!d.loops) return bad('loops are not available', 501);
@@ -160,6 +182,7 @@ export function createApi(d: ApiDeps) {
     },
     waitRun: (id) => d.runner.wait(id),
     cancelRun: (id) => d.runner.cancel(id),
+    ...(d.captchas ? { metCaptcha: d.captchas.metBy, holdGate: d.captchas.gate } : {}),
     endBrowser: (prefix) => { void d.web?.end(prefix); },
     browserPages: (prefix) => d.web?.pagesFor(prefix) ?? {},
   }) : undefined;
@@ -278,13 +301,35 @@ export function createApi(d: ApiDeps) {
       return ok({ runs: d.history.runs({ limit: Number(query.limit) || 50, since: Number(query.since) || 0 }) });
     }
 
+    // ───── captchas and other things waiting on the user ─────
+    if (seg[0] === 'captchas') {
+      if (!d.captchas) return bad('captchas are not tracked', 501);
+      if (method === 'GET' && seg.length === 1) return ok({ captchas: d.captchas.list(query.all !== '1') });
+      if (method === 'POST' && seg.length === 3 && (seg[2] === 'open' || seg[2] === 'solved')) {
+        if (!d.captchas.get(seg[1])) return bad('captcha not found', 404);
+        if (!d.captchaAction) return bad('not available', 501);
+        const r = await d.captchaAction(seg[1], seg[2]);
+        return r.ok ? ok({ ok: true, captcha: d.captchas.get(seg[1]) }) : bad(r.error ?? 'failed', 409);
+      }
+    }
+    if (seg[0] === 'needs') {
+      if (method === 'GET' && seg.length === 1) return ok({ captchas: d.captchas?.list(true) ?? [], unfinished: d.needs?.().unfinished ?? [] });
+      if (method === 'POST' && seg.length === 4 && seg[1] === 'unfinished' && seg[3] === 'dismiss') {
+        return d.dismissNeed?.(seg[2]) ? ok({ ok: true }) : bad('not found', 404);
+      }
+    }
+
     // ───── runs ─────
     if (seg[0] === 'runs') {
       if (method === 'GET' && seg.length === 1) return ok({ runs: d.runner.list() });
       if (method === 'POST' && seg.length === 1) return startRun(b);
       const run = d.runner.get(seg[1]);
       if (!run) return bad('run not found', 404);
-      if (method === 'GET' && seg.length === 2) return ok({ run: query.wait ? await d.runner.wait(run.id) : run });
+      if (method === 'GET' && seg.length === 2) {
+        const r = query.wait ? await d.runner.wait(run.id) : run;
+        const captcha = d.captchas?.list().find((c) => c.runs.includes(r.id));
+        return ok({ run: r, ...(captcha ? { captcha } : {}) });
+      }
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.runner.cancel(run.id) });
     }
 
@@ -295,7 +340,10 @@ export function createApi(d: ApiDeps) {
       if (method === 'POST' && seg.length === 1) return startIdea(b);
       const s = ideas.get(seg[1] ?? '');
       if (!s) return bad('idea session not found', 404);
-      if (method === 'GET' && seg.length === 2) return ok({ idea: { ...ideaSummary(s), problem: s.config.problem, places: s.config.places, outcome: s.outcome ?? null } });
+      if (method === 'GET' && seg.length === 2) {
+        const captcha = d.captchas?.holding(`idea:${s.config.id}`);
+        return ok({ idea: { ...ideaSummary(s), problem: s.config.problem, places: s.config.places, outcome: s.outcome ?? null, ...(captcha ? { captcha } : {}) } });
+      }
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: ideas.cancel(s.config.id) });
     }
 
@@ -320,7 +368,7 @@ export function createApi(d: ApiDeps) {
       if (!watch) return bad('the Watchtower is not available', 501);
       if (method === 'GET' && seg.length === 1) return ok(watch.summary());
       if (method === 'POST' && seg.length === 2 && seg[1] === 'check') {
-        if (b.watcher !== 'github' && b.watcher !== 'stale') return bad('watcher must be "github" or "stale"');
+        if (b.watcher !== 'github' && b.watcher !== 'stale' && b.watcher !== 'slack') return bad('watcher must be "github", "stale" or "slack"');
         await watch.checkNow(b.watcher);
         return ok({ ok: true });
       }
@@ -344,12 +392,39 @@ export function createApi(d: ApiDeps) {
       }
     }
 
+    // ───── message, pause and resume a working agent (a run or a loop id) ─────
+    if (seg[0] === 'agents') {
+      if (!d.agents) return bad('messaging agents is not available', 501);
+      if (!seg[1]) return bad('agent id required', 400);
+      try {
+        if (method === 'GET' && seg.length === 2) return ok({ agent: d.agents.state(seg[1]) });
+        if (method === 'POST' && seg[2] === 'message') {
+          const text = typeof b.text === 'string' ? b.text : '';
+          if (text.length > 20_000) return bad('message too long (20000 characters at most)', 400);
+          return ok(await d.agents.say(seg[1], text, { now: b.now === true }));
+        }
+        if (method === 'POST' && seg[2] === 'pause') return ok(await d.agents.pause(seg[1], { now: b.now === true }));
+        if (method === 'POST' && seg[2] === 'resume') {
+          const text = typeof b.text === 'string' ? b.text : undefined;
+          if (text && text.length > 20_000) return bad('message too long (20000 characters at most)', 400);
+          return ok(await d.agents.resume(seg[1], text));
+        }
+      } catch (err) {
+        if (err instanceof AgentError) return bad(err.message, err.status);
+        return bad(err instanceof Error ? err.message : String(err), 409);
+      }
+    }
+
     // ───── loops ─────
     if (seg[0] === 'loops' && d.loops) {
       if (method === 'GET' && seg.length === 1) return ok({ loops: d.loops.list() });
       const loop = d.loops.get(seg[1] ?? '');
       if (!loop) return bad('loop not found', 404);
-      if (method === 'GET' && seg.length === 2) return ok({ loop: query.wait ? await d.loops.wait(loop.id) : loop });
+      if (method === 'GET' && seg.length === 2) {
+        const l = query.wait ? await d.loops.wait(loop.id) : loop;
+        const captcha = l.state === 'held' ? d.captchas?.holding(`loop:${l.id}`) : undefined;
+        return ok({ loop: l, ...(captcha ? { captcha } : {}) });
+      }
       if (method === 'POST' && seg[2] === 'cancel') return ok({ cancelled: d.loops.cancel(loop.id) });
     }
 

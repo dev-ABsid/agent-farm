@@ -209,6 +209,24 @@ describe('api run modes', () => {
   });
 });
 
+describe('api captchas', () => {
+  it('tells agents with tools to report captchas, not text-only ones, and checks the hold owner', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'farm-api-'));
+    try {
+      const { api, startedRuns } = makeHarness(dir);
+      const base = { provider: 'claude', accountId: 'claude:default', model: 'claude-sonnet-5-5', prompt: 'hi', cwd: dir };
+      assert.equal((await api('POST', '/runs', { ...base, owner: 'idea:idea-1' }, {})).status, 200);
+      assert.equal((await api('POST', '/runs', { ...base, mode: 'text' }, {})).status, 200);
+      assert.match(startedRuns[0].prompt, /\[\[captcha: <url of that page>\]\]/);
+      assert.equal(startedRuns[0].owner, 'idea:idea-1');
+      assert.equal(startedRuns[1].prompt, 'hi');
+      assert.equal((await api('POST', '/runs', { ...base, owner: 'nope' }, {})).status, 400);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('api Moonshot sessions', () => {
   it('validates the team, starts scout runs in the Moonshot room under the boss, and lists the session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'farm-api-'));

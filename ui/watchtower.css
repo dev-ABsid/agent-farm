@@ -162,7 +162,7 @@ html[data-building=watch] .wt-sw-opt.tower svg{color:var(--watch, var(--sign))}
 .wt-clerk.is-off .ck-halo{display:none}
 /* idle life (no new colours): the lamp breathes, the cursor blinks, two screen lines type, the LED flickers, the case hums.
    --wt-off staggers the floors so the scripts never move in step. Ping rules below override these while a check runs. */
-.wt-floor[data-watcher=stale]{--wt-off:-1.7s} .wt-floor[data-watcher=janitor]{--wt-off:-3.1s}
+.wt-floor[data-watcher=stale]{--wt-off:-1.7s} .wt-floor[data-watcher=slack]{--wt-off:-2.4s} .wt-floor[data-watcher=janitor]{--wt-off:-3.1s}
 .wt-clerk:not(.is-off){animation:wt-hum 4.2s ease-in-out infinite;animation-delay:var(--wt-off,0s)}
 .wt-clerk:not(.is-off) .ck-halo{animation:wt-breathe 3.4s ease-in-out infinite;animation-delay:var(--wt-off,0s)}
 .wt-clerk.is-ok .ck-cursor,.wt-clerk:not([class*=is-]) .ck-cursor{animation:wt-blink 1.1s steps(2) infinite}

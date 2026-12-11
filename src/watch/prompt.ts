@@ -7,6 +7,8 @@ const REASON_LINE: Record<CardKind, string> = {
   assign: 'assigned you',
   ci: 'CI failed',
   stale: 'stale PR',
+  dm: 'sent you a DM',
+  thread: 'replied in a thread you are in',
 };
 
 export function wakePrompt(i: {
